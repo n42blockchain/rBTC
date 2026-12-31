@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::{NodeRpcOperator, unix_time};
 
+mod psbt;
 pub(super) mod transaction;
 
 type RpcResult<T = Value> = Result<T, LocalRpcOperatorError>;
@@ -39,22 +40,30 @@ type Handler = fn(&NodeRpcOperator, &Params<'_>) -> RpcResult;
 
 /// Method name, largest accepted parameter count, and handler.
 pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
+    ("analyzepsbt", 1, |_, params| psbt::analyze_psbt(params)),
+    ("combinepsbt", 1, |_, params| psbt::combine_psbt(params)),
     (
         "combinerawtransaction",
         1,
         transaction::combine_raw_transaction,
     ),
+    ("converttopsbt", 3, |_, params| {
+        psbt::convert_to_psbt(params)
+    }),
+    ("createpsbt", 5, psbt::create_psbt),
     (
         "createrawtransaction",
         5,
         transaction::create_raw_transaction,
     ),
+    ("decodepsbt", 1, psbt::decode_psbt),
     (
         "decoderawtransaction",
         2,
         transaction::decode_raw_transaction,
     ),
     ("decodescript", 1, transaction::decode_script),
+    ("finalizepsbt", 2, |_, params| psbt::finalize_psbt(params)),
     ("getbestblockhash", 0, |node, _| {
         Ok(json!(node.status.response().execution.hash))
     }),
@@ -89,9 +98,11 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     ("gettxoutproof", 2, |node, params| {
         get_tx_out_proof(&node.chain()?, params)
     }),
+    ("joinpsbts", 1, |_, params| psbt::join_psbts(params)),
     ("uptime", 0, |node, _| {
         Ok(json!(node.status.started.elapsed().as_secs()))
     }),
+    ("utxoupdatepsbt", 1, psbt::utxo_update_psbt),
     ("verifytxoutproof", 1, |node, params| {
         verify_tx_out_proof(&node.chain()?, params)
     }),

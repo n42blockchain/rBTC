@@ -117,6 +117,7 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         assert!(node.operator.methods().contains(name), "{name}");
     }
     let unknown = "11".repeat(32);
+    let empty_psbt = node.call("createpsbt", &json!([[], []])).unwrap();
     let address = "mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB";
     for (method, params, code) in [
         ("getmemoryinfo", json!([1]), -3),
@@ -218,6 +219,19 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
             -3,
         ),
         ("verifytxoutproof", json!(["00"]), -1),
+        ("createpsbt", json!([[], 1]), -3),
+        ("converttopsbt", json!(["zz"]), -22),
+        ("converttopsbt", json!(["00", 1]), -3),
+        ("decodepsbt", json!([1]), -3),
+        ("decodepsbt", json!(["cHNidP8="]), -22),
+        ("analyzepsbt", json!(["AAAA"]), -22),
+        ("finalizepsbt", json!(["AAAA"]), -22),
+        ("finalizepsbt", json!([empty_psbt, 1]), -3),
+        ("utxoupdatepsbt", json!(["AAAA"]), -22),
+        ("combinepsbt", json!([1]), -3),
+        ("combinepsbt", json!([[]]), -8),
+        ("combinepsbt", json!([["AAAA"]]), -22),
+        ("joinpsbts", json!([[empty_psbt]]), -8),
     ] {
         assert_eq!(node.call(method, &params), Err(code), "{method} {params}");
     }
@@ -524,4 +538,71 @@ fn partial_multisig_signatures_are_combined() {
         assert!(!rpc::transaction::is_signed(&incomplete, 0, &previous));
         assert_eq!(merge(&[incomplete, half_signed[1].clone()]), signed);
     }
+}
+
+/// Core's `data/rpc_psbt.json`, byte for byte.
+#[test]
+fn psbt_methods_match_core() {
+    let node = Node::new();
+    let cases = include_str!("../../../tests/data/bitcoin-core-31/rpc_psbt.json");
+    let cases: Value = serde_json::from_str(cases).unwrap();
+    let rows = |name: &str| cases[name].as_array().unwrap();
+    for (index, psbt) in rows("invalid").iter().enumerate() {
+        let decoded = node.call("decodepsbt", &json!([psbt]));
+        assert_eq!(decoded, Err(-22), "{index}");
+    }
+    for row in rows("invalid_with_msg") {
+        let decoded = node.call("decodepsbt", &json!([row[0]]));
+        let reason = row[1].as_str().unwrap();
+        if reason.contains("musig2") || reason == "Size of value was not the stated size" {
+            // BIP373 fields are not interpreted here, only shown as unknown.
+            assert!(decoded.unwrap().to_string().contains("\"unknown\":{\""));
+        } else {
+            assert_eq!(decoded, Err(-22), "{reason}");
+        }
+    }
+    for psbt in rows("valid") {
+        let decoded = node.call("decodepsbt", &json!([psbt])).unwrap();
+        assert!(decoded["inputs"].is_array(), "{psbt}");
+    }
+    for case in rows("creator") {
+        let expected = Ok(case["result"].clone());
+        let parameters = json!([case["inputs"], case["outputs"], 0, false]);
+        assert_eq!(node.call("createpsbt", &parameters), expected);
+        let raw = node.call("createrawtransaction", &parameters).unwrap();
+        assert_eq!(node.call("converttopsbt", &json!([raw])), expected);
+    }
+    for case in rows("combiner") {
+        let combined = node.call("combinepsbt", &json!([case["combine"]]));
+        // Core writes the same signatures sorted by key hash, not by key.
+        let decoded = node.call("decodepsbt", &json!([combined.unwrap()]));
+        assert_eq!(decoded, node.call("decodepsbt", &json!([case["result"]])));
+    }
+    for case in rows("finalizer") {
+        let finalized = node.call("finalizepsbt", &json!([case["finalize"], false]));
+        assert_eq!(
+            finalized,
+            Ok(json!({"psbt": case["result"], "complete": true}))
+        );
+        let analysis = node
+            .call("analyzepsbt", &json!([case["finalize"]]))
+            .unwrap();
+        assert_eq!(analysis["next"], "finalizer");
+        // 0.5 and 2 bitcoin in, 1.4999 and 1 bitcoin out.
+        assert_eq!(analysis["fee"], 0.0001);
+    }
+    for case in rows("extractor") {
+        let extracted = node.call("finalizepsbt", &json!([case["extract"]]));
+        assert_eq!(
+            extracted,
+            Ok(json!({"hex": case["result"], "complete": true}))
+        );
+        let analysis = node.call("analyzepsbt", &json!([case["extract"]])).unwrap();
+        assert_eq!(analysis["next"], "extractor");
+    }
+    let signer = &rows("signer")[0]["psbt"];
+    let analysis = node.call("analyzepsbt", &json!([signer])).unwrap();
+    assert_eq!(analysis["next"], "signer", "{analysis}");
+    let joined = node.call("joinpsbts", &json!([[signer, signer]]));
+    assert_eq!(joined, Err(-8));
 }

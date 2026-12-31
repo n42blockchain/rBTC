@@ -186,7 +186,7 @@ fn is_key_sized(key: &[u8]) -> bool {
 }
 
 /// Required signatures and keys of a bare multisig script.
-fn multisig(script: &Script) -> Option<(usize, Vec<&[u8]>)> {
+pub(super) fn multisig(script: &Script) -> Option<(usize, Vec<&[u8]>)> {
     let instructions = script
         .instructions_minimal()
         .collect::<Result<Vec<_>, _>>()
