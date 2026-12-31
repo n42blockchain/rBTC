@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::p2p::Magic;
 use bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
-use bitcoin::secp256k1::ellswift::{ElligatorSwift, ElligatorSwiftParty};
+use bitcoin::secp256k1::ellswift::{ElligatorSwift, Party};
 use bitcoin::secp256k1::{All, Secp256k1, SecretKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -161,8 +161,8 @@ pub fn v2_shared_secret(
     role: Role,
 ) -> [u8; 32] {
     let (initiator, responder, party) = match role {
-        Role::Initiator => (our_ellswift, their_ellswift, ElligatorSwiftParty::A),
-        Role::Responder => (their_ellswift, our_ellswift, ElligatorSwiftParty::B),
+        Role::Initiator => (our_ellswift, their_ellswift, Party::Initiator),
+        Role::Responder => (their_ellswift, our_ellswift, Party::Responder),
     };
     *ElligatorSwift::shared_secret(initiator, responder, *our_secret, party, None).as_secret_bytes()
 }
