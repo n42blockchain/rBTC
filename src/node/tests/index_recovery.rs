@@ -217,3 +217,157 @@ async fn indexes_rewind_stale_forks_and_backfill_from_local_or_peer_blocks() {
         assert!(scan_utxo_population(&reopened, 2).is_err());
     }
 }
+
+/// The node reconciles its indexes right after it has rewound a stale branch,
+/// so they are then ahead of the executed tip.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn an_index_ahead_of_execution_rewinds_after_a_reorganization() {
+    let genesis = bitcoin::blockdata::constants::genesis_block(Network::Regtest);
+    let time = genesis.header.time;
+    let branch = |parent: BlockHash, first: u32, last: u32, offset: u32| {
+        let mut parent = parent;
+        (first..=last)
+            .map(|height| {
+                let block = regtest_block_at_height(parent, time + offset + height, height);
+                parent = block.block_hash();
+                block
+            })
+            .collect::<Vec<_>>()
+    };
+    let deployments = DeploymentConfig::for_network(Network::Regtest);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote = listener.local_addr().unwrap();
+    let (peer, session) = tokio::join!(
+        accept_peer(listener, peer_version(1)),
+        connect_outbound(
+            remote,
+            Network::Regtest.magic(),
+            2,
+            "/rbtc:reorg/".to_owned(),
+            0
+        ),
+    );
+    let mut session = session.unwrap();
+    let mut failures = Vec::new();
+    let names = ["explorer", "transaction", "spent output", "basic filter"];
+    // Stale blocks, new blocks executed before the indexes look, and whether
+    // the node restarts with an index half way through its rewind.
+    for (depth, executed, restart) in [(1, 0, false), (3, 0, false), (3, 1, false), (3, 1, true)] {
+        for (only, name) in names.into_iter().enumerate() {
+            let directory = TempDir::new().unwrap();
+            let path = directory.path();
+            let open = || {
+                let config = NodeIndexConfig {
+                    transaction: only == 1,
+                    spent_output: only == 2,
+                    basic_filter: only == 3,
+                };
+                (
+                    RedbChainStore::open(path.join("chainstate.redb"), Network::Regtest).unwrap(),
+                    (only == 0).then(|| {
+                        RedbExplorerIndex::open(path.join("explorer.redb"), Network::Regtest)
+                            .unwrap()
+                    }),
+                    AuxiliaryIndexes::open(path, Network::Regtest, config).unwrap(),
+                    PrunedBlockLedger::open(path.join("blocks"), LedgerRetention::default())
+                        .unwrap(),
+                )
+            };
+            let mut stores = open();
+            let mut headers = HeaderDag::new(Network::Regtest);
+            let old = branch(genesis.block_hash(), 1, 4, 0);
+            for (height, block) in (1..).zip(&old) {
+                headers.insert(block.header).unwrap();
+                let applied = execute(&stores.0, &headers, block, height);
+                if let Some(explorer) = &stores.1 {
+                    explorer.connect(height, block, &applied).unwrap();
+                }
+                for (_, index) in stores.2.enabled() {
+                    index
+                        .connect_block(height, block, &applied.transaction_undos)
+                        .unwrap();
+                }
+            }
+            let fork = 4 - depth;
+            let parent = old[fork as usize - 1].block_hash();
+            let new = branch(parent, fork + 1, 5, 100);
+            for block in &new {
+                headers.insert(block.header).unwrap();
+            }
+            for _ in 0..depth {
+                disconnect_execution_tip(
+                    &stores.0,
+                    &headers,
+                    u64::from(time) + 200,
+                    DEFAULT_HOT_WINDOW_SECS,
+                )
+                .unwrap();
+            }
+            let common = old[..fork as usize].iter().map(serialize);
+            stores.3.append(1, &common.collect::<Vec<_>>()).unwrap();
+            if restart {
+                if let Some(explorer) = &stores.1 {
+                    explorer.disconnect_tip().unwrap();
+                }
+                for (_, index) in stores.2.enabled() {
+                    index.disconnect_tip().unwrap();
+                }
+            }
+            for (height, block) in (fork + 1..).zip(&new) {
+                if height > fork + executed {
+                    if restart {
+                        drop(stores);
+                        stores = open();
+                    }
+                    let (chainstate, explorer, indexes, ledger) = &stores;
+                    let mut result = Ok(());
+                    if let Some(explorer) = explorer {
+                        result = reconcile_explorer(
+                            &mut session,
+                            &deployments,
+                            &headers,
+                            chainstate,
+                            ledger,
+                            explorer,
+                            None,
+                            &[],
+                        )
+                        .await;
+                    }
+                    let result = match result {
+                        Ok(()) => {
+                            reconcile_auxiliary_indexes(
+                                &mut session,
+                                &deployments,
+                                &headers,
+                                chainstate,
+                                ledger,
+                                indexes,
+                                &[],
+                            )
+                            .await
+                        }
+                        error => error,
+                    };
+                    if let Err(error) = result {
+                        failures.push(format!("{name} {depth} {executed} {restart}: {error}"));
+                        break;
+                    }
+                    let tip = chainstate.execution_tip().unwrap();
+                    assert_eq!(tip.height, height - 1);
+                    if let Some(explorer) = explorer {
+                        assert_eq!(explorer.tip().unwrap(), tip);
+                    }
+                    for (_, index) in indexes.enabled() {
+                        assert_eq!(index.tip().unwrap(), tip);
+                    }
+                }
+                execute(&stores.0, &headers, block, height);
+                stores.3.append(height, &[serialize(block)]).unwrap();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    drop(peer);
+}

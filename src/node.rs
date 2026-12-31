@@ -14818,7 +14818,7 @@ async fn reconcile_explorer(
     validate_index_activation(
         IndexBuildState {
             kind: IndexKind::Explorer,
-            best_height: initial_explorer_tip.height,
+            best_height: initial_explorer_tip.height.min(execution_tip.height),
             required_from_height: 1,
             utxo_baseline_height: initial_baseline.map(|tip| tip.height),
         },
@@ -14994,7 +14994,7 @@ async fn reconcile_auxiliary_indexes(
         validate_index_activation(
             IndexBuildState {
                 kind: auxiliary_policy_kind(kind),
-                best_height: initial_tip.height,
+                best_height: initial_tip.height.min(execution_tip.height),
                 required_from_height: 1,
                 utxo_baseline_height: None,
             },
