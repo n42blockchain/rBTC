@@ -117,6 +117,9 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         assert!(node.operator.methods().contains(name), "{name}");
     }
     let unknown = "11".repeat(32);
+    let key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let ranged = checked(&format!("wpkh({TPUB}/1/1/*)"));
+    let single = checked(&format!("wpkh({TPUB}/1/1/0)"));
     let empty_psbt = node.call("createpsbt", &json!([[], []])).unwrap();
     let address = "mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB";
     for (method, params, code) in [
@@ -232,6 +235,48 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         ("combinepsbt", json!([[]]), -8),
         ("combinepsbt", json!([["AAAA"]]), -22),
         ("joinpsbts", json!([[empty_psbt]]), -8),
+        ("validateaddress", json!([1]), -3),
+        ("verifymessage", json!(["invalid_addr", "", ""]), -5),
+        ("verifymessage", json!([address, "invalid_sig", ""]), -3),
+        ("verifymessage", json!([address, ""]), -32602),
+        ("createmultisig", json!(["1", [key]]), -3),
+        ("createmultisig", json!([1, ["zz"]]), -5),
+        ("createmultisig", json!([1, [key], "bech32m"]), -5),
+        ("createmultisig", json!([0, [key]]), -8),
+        ("createmultisig", json!([2, [key]]), -8),
+        ("createmultisig", json!([1, vec![key; 16]]), -8),
+        ("createmultisig", json!([1, vec![key; 21], "bech32"]), -8),
+        ("getdescriptorinfo", json!([1]), -3),
+        ("getdescriptorinfo", json!([""]), -5),
+        (
+            "getdescriptorinfo",
+            json!([format!("pk({key})#aaaaaaaa")]),
+            -5,
+        ),
+        ("getdescriptorinfo", json!([format!("pk({TPRV})")]), -5),
+        ("deriveaddresses", json!(["a"]), -5),
+        ("deriveaddresses", json!([ranged]), -8),
+        ("deriveaddresses", json!([ranged, 10_000_000_000_u64]), -8),
+        (
+            "deriveaddresses",
+            json!([ranged, [1_000_000_000, 2_000_000_000]]),
+            -8,
+        ),
+        ("deriveaddresses", json!([ranged, [2, 0]]), -8),
+        ("deriveaddresses", json!([ranged, [-1, 0]]), -8),
+        ("deriveaddresses", json!([ranged, [0]]), -8),
+        ("deriveaddresses", json!([ranged, "1"]), -8),
+        ("deriveaddresses", json!([single, 1]), -8),
+        (
+            "deriveaddresses",
+            json!([checked(&format!("pkh({TPUB}/1h/2)"))]),
+            -5,
+        ),
+        (
+            "deriveaddresses",
+            json!([checked(&format!("pk({TPUB})"))]),
+            -5,
+        ),
     ] {
         assert_eq!(node.call(method, &params), Err(code), "{method} {params}");
     }
@@ -605,4 +650,178 @@ fn psbt_methods_match_core() {
     assert_eq!(analysis["next"], "signer", "{analysis}");
     let joined = node.call("joinpsbts", &json!([[signer, signer]]));
     assert_eq!(joined, Err(-8));
+}
+
+/// Extended keys of Core's descriptor tests.
+const TPUB: &str = "tpubD6NzVbkrYhZ4WaWSyoBvQwbpLkojyoTZPRsgXELWz3Popb3qkjcJyJUGLnL4qHHoQvao8ESaAstxYSnhyswJ76uZPStJRJCTKvosUCJZL5B";
+const TPRV: &str = "tprv8ZgxMBicQKsPd7Uf69XL1XwhmjHopUGep8GuEiJDZmbQz6o58LninorQAfcKZWARbtRtfnLcJ5MQ2AtHcQJCCRUcMRvmDUjyEmNUWwx8UbK";
+
+fn checked(descriptor: &str) -> String {
+    let checksum = bdk_wallet::miniscript::descriptor::checksum::desc_checksum(descriptor);
+    format!("{descriptor}#{}", checksum.unwrap())
+}
+
+/// Values of Core's `rpc_deriveaddresses.py`.
+#[test]
+fn derived_addresses_match_core() {
+    let node = Node::new();
+    let first = "bcrt1qjqmxmkpmxt80xz4y3746zgt0q3u3ferr34acd5";
+    let next = [
+        "bcrt1qhku5rq7jz8ulufe2y6fkcpnlvpsta7rq4442dy",
+        "bcrt1qpgptk2gvshyl0s9lqshsmx932l9ccsv265tvaq",
+    ];
+    let derive = |descriptor: &str, range: Option<Value>| {
+        let mut parameters = vec![json!(descriptor)];
+        parameters.extend(range);
+        node.call("deriveaddresses", &json!(parameters))
+    };
+    let recorded = format!("wpkh({TPUB}/1/1/0)#s9ga3alw");
+    assert_eq!(derive(&recorded, None), Ok(json!([first])));
+    let ranged = checked(&format!("wpkh({TPUB}/1/1/*)"));
+    assert_eq!(derive(&ranged, Some(json!([1, 2]))), Ok(json!(next)));
+    assert_eq!(
+        derive(&ranged, Some(json!(2))),
+        Ok(json!([first, next[0], next[1]]))
+    );
+    let last = json!([2_147_483_647, 2_147_483_647]);
+    let last_address = "bcrt1qtzs23vgzpreks5gtygwxf8tv5rldxvvsyfpdkg";
+    assert_eq!(derive(&ranged, Some(last)), Ok(json!([last_address])));
+    let multipath = checked(&format!("wpkh({TPUB}/1/<0;1>/*)"));
+    let other = [
+        "bcrt1q7c8mdmdktrzs8xgpjmqw90tjn65j5a3yj04m3n",
+        "bcrt1qs6n37uzu0v0qfzf0r0csm0dwa7prc0v5uavgy0",
+    ];
+    assert_eq!(
+        derive(&multipath, Some(json!([1, 2]))),
+        Ok(json!([other, next]))
+    );
+    let named = checked(&format!("addr({first})"));
+    assert_eq!(derive(&named, None), Ok(json!([first])));
+}
+
+/// Descriptors of Core's `rpc_getdescriptorinfo.py`.
+#[test]
+fn descriptor_information_matches_core() {
+    let node = Node::new();
+    let info = |descriptor: &str| {
+        node.call("getdescriptorinfo", &json!([descriptor]))
+            .unwrap()
+    };
+    let key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let keys = format!("{key},02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5");
+    for (descriptor, ranged, solvable) in [
+        (format!("pk({key})"), false, true),
+        (format!("sh(wpkh({key}))"), false, true),
+        (format!("sh(wsh(pkh({key})))"), false, true),
+        (format!("multi(1,{keys})"), false, true),
+        (format!("sh(wsh(multi(1,{keys})))"), false, true),
+        (format!("pk({TPUB})"), false, true),
+        (format!("pkh({TPUB}/1h/2)"), false, true),
+        (format!("pkh([d34db33f/44h/0h/0h]{TPUB}/1/*)"), true, true),
+        (format!("pkh([d34db33f/44'/0'/0']{TPUB}/1/*)"), true, true),
+        ("raw(00)".to_owned(), false, false),
+    ] {
+        let expected = checked(&descriptor);
+        assert_eq!(
+            info(&descriptor),
+            json!({
+                "descriptor": expected,
+                "checksum": expected.split_once('#').unwrap().1,
+                "isrange": ranged,
+                "issolvable": solvable,
+                "hasprivatekeys": false,
+            })
+        );
+        assert_eq!(info(&expected), info(&descriptor));
+    }
+    let multipath = info(&format!("wpkh({TPUB}/<0;1>/*)"));
+    let paths = [0, 1].map(|path| checked(&format!("wpkh({TPUB}/{path}/*)")));
+    assert_eq!(multipath["descriptor"], json!(paths[0]));
+    assert_eq!(multipath["multipath_expansion"], json!(paths));
+}
+
+/// The signature of Core's `rpc_signmessagewithprivkey.py`.
+#[test]
+fn message_signatures_and_addresses_match_core() {
+    let node = Node::new();
+    let address = "mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB";
+    let signature =
+        "INbVnW4e6PeRmsv2Qgu8NuopvrVjkcxob+sX8OcZG0SALhWybUjzMLPdAsXI46YZGb0KQTRii+wWIQzRpG/U+S0=";
+    let message = "This is just a test message";
+    let verify = |address: &str, message: &str| {
+        node.call("verifymessage", &json!([address, signature, message]))
+    };
+    assert_eq!(verify(address, message), Ok(json!(true)));
+    assert_eq!(verify(address, "another message"), Ok(json!(false)));
+    let witness = "bcrt1qjqmxmkpmxt80xz4y3746zgt0q3u3ferr34acd5";
+    assert_eq!(verify(witness, message), Err(-3));
+
+    // This pair is in the first case of Core's `rpc_psbt.json`.
+    let witness = "bcrt1qmpwzkuwsqc9snjvgdt4czhjsnywa5yjdqpxskv";
+    let valid = node.call("validateaddress", &json!([witness])).unwrap();
+    assert_eq!(
+        valid,
+        json!({
+            "isvalid": true,
+            "address": witness,
+            "scriptPubKey": "0014d85c2b71d0060b09c9886aeb815e50991dda124d",
+            "isscript": false,
+            "iswitness": true,
+            "witness_version": 0,
+            "witness_program": "d85c2b71d0060b09c9886aeb815e50991dda124d",
+        })
+    );
+    // Addresses of another network are not valid here.
+    let other = node.call(
+        "validateaddress",
+        &json!(["1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"]),
+    );
+    assert_eq!(other.unwrap()["isvalid"], false);
+}
+
+#[test]
+fn multisig_addresses_pay_to_their_redeem_script() {
+    let node = Node::new();
+    let block = &node.blocks[1];
+    let compressed = [
+        "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+    ];
+    // The key of the genesis block's output.
+    let genesis = bitcoin::constants::genesis_block(Network::Regtest);
+    let uncompressed = genesis.txdata[0].output[0]
+        .script_pubkey
+        .p2pk_public_key()
+        .unwrap();
+    assert_eq!(block.header.prev_blockhash, genesis.block_hash());
+    for (kind, keys, prefix, warns) in [
+        ("legacy", json!(compressed), "sh(multi(2,", false),
+        ("p2sh-segwit", json!(compressed), "sh(wsh(multi(2,", false),
+        ("bech32", json!(compressed), "wsh(multi(2,", false),
+        (
+            "bech32",
+            json!([compressed[0], uncompressed]),
+            "sh(multi(2,",
+            true,
+        ),
+    ] {
+        let created = node
+            .call("createmultisig", &json!([2, keys, kind]))
+            .unwrap();
+        assert_eq!(created.get("warnings").is_some(), warns);
+        let descriptor = created["descriptor"].as_str().unwrap();
+        assert!(descriptor.starts_with(prefix), "{descriptor}");
+        // The descriptor and the redeem script lead to the same address.
+        let derived = node.call("deriveaddresses", &json!([descriptor]));
+        assert_eq!(derived, Ok(json!([created["address"]])));
+        let script = node
+            .call("decodescript", &json!([created["redeemScript"]]))
+            .unwrap();
+        let expected = match kind {
+            "p2sh-segwit" => &script["segwit"]["p2sh-segwit"],
+            "bech32" if !warns => &script["segwit"]["address"],
+            _ => &script["p2sh"],
+        };
+        assert_eq!(&created["address"], expected);
+    }
 }

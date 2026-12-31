@@ -34,6 +34,7 @@ use super::{NodeRpcOperator, unix_time};
 
 mod psbt;
 pub(super) mod transaction;
+mod util;
 
 type RpcResult<T = Value> = Result<T, LocalRpcOperatorError>;
 type Handler = fn(&NodeRpcOperator, &Params<'_>) -> RpcResult;
@@ -51,6 +52,7 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         psbt::convert_to_psbt(params)
     }),
     ("createpsbt", 5, psbt::create_psbt),
+    ("createmultisig", 3, util::create_multisig),
     (
         "createrawtransaction",
         5,
@@ -63,6 +65,7 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         transaction::decode_raw_transaction,
     ),
     ("decodescript", 1, transaction::decode_script),
+    ("deriveaddresses", 2, util::derive_addresses),
     ("finalizepsbt", 2, |_, params| psbt::finalize_psbt(params)),
     ("getbestblockhash", 0, |node, _| {
         Ok(json!(node.status.response().execution.hash))
@@ -83,6 +86,7 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     ("getdeploymentinfo", 1, |node, params| {
         get_deployment_info(&node.chain()?, params)
     }),
+    ("getdescriptorinfo", 1, util::get_descriptor_info),
     ("getdifficulty", 0, |node, _| {
         let chain = node.chain()?;
         Ok(json!(chain.at(chain.height)?.header.difficulty_float()))
@@ -103,6 +107,8 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         Ok(json!(node.status.started.elapsed().as_secs()))
     }),
     ("utxoupdatepsbt", 1, psbt::utxo_update_psbt),
+    ("validateaddress", 1, util::validate_address),
+    ("verifymessage", 3, util::verify_message),
     ("verifytxoutproof", 1, |node, params| {
         verify_tx_out_proof(&node.chain()?, params)
     }),

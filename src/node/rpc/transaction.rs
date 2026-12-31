@@ -29,8 +29,8 @@ use super::{
 
 /// Core's limits for one valid script and one pushed element.
 const MAX_SCRIPT_SIZE: usize = 10_000;
-const MAX_ELEMENT_SIZE: usize = 520;
-const MAX_MULTISIG_KEYS: usize = 20;
+pub(super) const MAX_ELEMENT_SIZE: usize = 520;
+pub(super) const MAX_MULTISIG_KEYS: usize = 20;
 
 /// Satoshis as Core's bitcoin amount. Every amount up to 21 million bitcoin
 /// has its own nearest double, so the printed decimal is exact.
@@ -216,7 +216,7 @@ pub(super) fn multisig(script: &Script) -> Option<(usize, Vec<&[u8]>)> {
 }
 
 /// Core's name for the output type of a script.
-fn script_type(script: &Script) -> &'static str {
+pub(super) fn script_type(script: &Script) -> &'static str {
     match script.witness_version() {
         _ if script.is_p2sh() => "scripthash",
         Some(WitnessVersion::V0) if script.is_p2wpkh() => "witness_v0_keyhash",
@@ -255,7 +255,7 @@ fn script_descriptor(script: &Script, network: Network) -> String {
     with_checksum(&body)
 }
 
-fn multisig_descriptor(script: &Script) -> Option<String> {
+pub(super) fn multisig_descriptor(script: &Script) -> Option<String> {
     let (required, keys) = multisig(script)?;
     let mut body = format!("multi({required}");
     for key in keys {
