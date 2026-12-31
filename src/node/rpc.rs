@@ -32,11 +32,29 @@ use serde_json::{Value, json};
 
 use super::{NodeRpcOperator, unix_time};
 
+pub(super) mod transaction;
+
 type RpcResult<T = Value> = Result<T, LocalRpcOperatorError>;
 type Handler = fn(&NodeRpcOperator, &Params<'_>) -> RpcResult;
 
 /// Method name, largest accepted parameter count, and handler.
 pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
+    (
+        "combinerawtransaction",
+        1,
+        transaction::combine_raw_transaction,
+    ),
+    (
+        "createrawtransaction",
+        5,
+        transaction::create_raw_transaction,
+    ),
+    (
+        "decoderawtransaction",
+        2,
+        transaction::decode_raw_transaction,
+    ),
+    ("decodescript", 1, transaction::decode_script),
     ("getbestblockhash", 0, |node, _| {
         Ok(json!(node.status.response().execution.hash))
     }),
@@ -67,6 +85,7 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         let height = params.get(1).map_or(Ok(-1), integer)?;
         network_hash_ps(&node.chain()?, blocks, height)
     }),
+    ("getrawtransaction", 3, transaction::get_raw_transaction),
     ("gettxoutproof", 2, |node, params| {
         get_tx_out_proof(&node.chain()?, params)
     }),
@@ -118,6 +137,10 @@ fn string(value: &Value) -> RpcResult<&str> {
 
 fn integer(value: &Value) -> RpcResult<i64> {
     value.as_i64().ok_or(WRONG_TYPE)
+}
+
+fn boolean(value: &Value) -> RpcResult<bool> {
+    value.as_bool().ok_or(WRONG_TYPE)
 }
 
 fn array(value: &Value) -> RpcResult<&Vec<Value>> {
@@ -218,6 +241,10 @@ impl NodeRpcOperator {
             deployments,
             height,
         })
+    }
+
+    fn network(&self) -> RpcResult<Network> {
+        self.status.response().network.parse().map_err(|_| STORAGE)
     }
 
     fn connection_count(&self) -> u64 {

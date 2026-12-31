@@ -1198,6 +1198,15 @@ impl TransactionAdmissionPool {
             .collect()
     }
 
+    /// Clones one admitted transaction.
+    #[must_use]
+    pub fn transaction(&self, txid: &Txid) -> Option<Transaction> {
+        if self.validation_pending {
+            return None;
+        }
+        self.entry(*txid).map(|entry| (*entry.transaction).clone())
+    }
+
     /// Reports the dependency-connected cluster a pooled transaction belongs to.
     ///
     /// Returns the sorted cluster txids and their aggregate policy virtual

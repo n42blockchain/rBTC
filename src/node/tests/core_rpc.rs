@@ -102,6 +102,7 @@ impl Node {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 /// One row per parameter check: method, parameters, expected error code.
 #[test]
 fn new_methods_reject_bad_parameters_with_core_error_codes() {
@@ -116,6 +117,7 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         assert!(node.operator.methods().contains(name), "{name}");
     }
     let unknown = "11".repeat(32);
+    let address = "mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB";
     for (method, params, code) in [
         ("getmemoryinfo", json!([1]), -3),
         ("getmemoryinfo", json!(["mallocinfo"]), -8),
@@ -147,6 +149,74 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         ("gettxoutproof", json!([[unknown]]), -5),
         ("gettxoutproof", json!([[unknown], unknown]), -5),
         ("verifytxoutproof", json!(["zz"]), -8),
+        ("getrawtransaction", json!([]), -32602),
+        ("getrawtransaction", json!(["zz"]), -8),
+        ("getrawtransaction", json!([unknown, "1"]), -3),
+        ("getrawtransaction", json!([unknown]), -5),
+        ("getrawtransaction", json!([unknown, 1, unknown]), -5),
+        ("decoderawtransaction", json!([1]), -3),
+        ("decoderawtransaction", json!(["zz"]), -22),
+        ("decoderawtransaction", json!(["00"]), -22),
+        ("decoderawtransaction", json!(["00", 1]), -3),
+        ("decodescript", json!(["zz"]), -8),
+        ("combinerawtransaction", json!(["00"]), -3),
+        ("combinerawtransaction", json!([[]]), -22),
+        ("combinerawtransaction", json!([["00"]]), -22),
+        ("createrawtransaction", json!([[]]), -32602),
+        ("createrawtransaction", json!([{}, []]), -3),
+        ("createrawtransaction", json!([[1], []]), -3),
+        (
+            "createrawtransaction",
+            json!([[{"txid": "zz", "vout": 0}], []]),
+            -8,
+        ),
+        ("createrawtransaction", json!([[{"txid": unknown}], []]), -8),
+        (
+            "createrawtransaction",
+            json!([[{"txid": unknown, "vout": -1}], []]),
+            -8,
+        ),
+        (
+            "createrawtransaction",
+            json!([[{"txid": unknown, "vout": 0, "sequence": 4_294_967_296_u64}], []]),
+            -8,
+        ),
+        (
+            "createrawtransaction",
+            json!([[{"txid": unknown, "vout": 0, "sequence": 4_294_967_295_u64}], [], 0, true]),
+            -8,
+        ),
+        ("createrawtransaction", json!([[], [], -1]), -8),
+        ("createrawtransaction", json!([[], [], 0, 1]), -3),
+        ("createrawtransaction", json!([[], [], 0, true, 4]), -8),
+        ("createrawtransaction", json!([[], 1]), -3),
+        ("createrawtransaction", json!([[], [1]]), -8),
+        ("createrawtransaction", json!([[], [{"a": 1, "b": 1}]]), -8),
+        ("createrawtransaction", json!([[], {"a": 1, "b": 1}]), -8),
+        ("createrawtransaction", json!([[], {"a": 1}]), -5),
+        (
+            "createrawtransaction",
+            json!([[], [{"data": "00"}, {"data": "00"}]]),
+            -8,
+        ),
+        ("createrawtransaction", json!([[], {"data": "z"}]), -8),
+        (
+            "createrawtransaction",
+            json!([[], [{address: 1}, {address: 1}]]),
+            -8,
+        ),
+        ("createrawtransaction", json!([[], {address: true}]), -3),
+        ("createrawtransaction", json!([[], {address: -1}]), -3),
+        (
+            "createrawtransaction",
+            json!([[], {address: 0.000_000_001}]),
+            -3,
+        ),
+        (
+            "createrawtransaction",
+            json!([[], {address: 21_000_001}]),
+            -3,
+        ),
         ("verifytxoutproof", json!(["00"]), -1),
     ] {
         assert_eq!(node.call(method, &params), Err(code), "{method} {params}");
@@ -299,4 +369,159 @@ fn transaction_proofs_round_trip_and_reject_a_wrong_root() {
     raw[40] ^= 1;
     let broken = json!([raw.to_lower_hex_string()]);
     assert_eq!(node.call("verifytxoutproof", &broken), Ok(json!([])));
+}
+
+/// Core's `data/rpc_decodescript.json`, byte for byte.
+#[test]
+fn decoded_scripts_match_core() {
+    let node = Node::new();
+    let cases = include_str!("../../../tests/data/bitcoin-core-31/rpc_decodescript.json");
+    let cases: Vec<(String, Value)> = serde_json::from_str(cases).unwrap();
+    assert_eq!(cases.len(), 10);
+    for (script, expected) in cases {
+        assert_eq!(
+            node.call("decodescript", &json!([script])),
+            Ok(expected),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn raw_transactions_of_core_blocks_are_found_and_decoded() {
+    let node = Node::new();
+    let block = &node.blocks[103];
+    let mut fees = 0.0;
+    for transaction in &block.txdata {
+        let raw = json!(serialize(transaction).to_lower_hex_string());
+        let txid = transaction.compute_txid();
+        assert_eq!(
+            node.call("getrawtransaction", &json!([txid])),
+            Ok(raw.clone())
+        );
+        let found = node.call("getrawtransaction", &json!([txid, 2])).unwrap();
+        assert_eq!(found["blockhash"], json!(block.block_hash()));
+        assert_eq!(found["confirmations"], 1);
+        assert_eq!(found["hex"], raw);
+        fees += found.get("fee").map_or(0.0, |fee| fee.as_f64().unwrap());
+        // The decoded form is the same without the chain fields.
+        let decoded = node.call("decoderawtransaction", &json!([raw])).unwrap();
+        for (name, value) in decoded.as_object().unwrap() {
+            if name != "vin" {
+                assert_eq!(&found[name], value, "{name}");
+            }
+        }
+        assert_eq!(decoded["txid"], json!(txid));
+        assert_eq!(decoded["weight"], transaction.weight().to_wu());
+    }
+    // Core recorded a total fee of 85,560 satoshis for this block.
+    assert_eq!(format!("{fees:.8}"), "0.00085560");
+    let elsewhere = json!([
+        block.txdata[1].compute_txid(),
+        1,
+        node.blocks[1].block_hash()
+    ]);
+    assert_eq!(node.call("getrawtransaction", &elsewhere), Err(-5));
+}
+
+#[test]
+fn a_transaction_without_inputs_is_created_and_decoded_as_core_does() {
+    let node = Node::new();
+    let created = node
+        .call("createrawtransaction", &json!([[], {"data": "21"}]))
+        .unwrap();
+    // Version, no input, one output of value zero, its script, lock time.
+    let expected = [
+        "02000000",
+        "00",
+        "01",
+        "0000000000000000",
+        "03",
+        "6a0121",
+        "00000000",
+    ];
+    assert_eq!(created, json!(expected.concat()));
+    let decoded = node
+        .call("decoderawtransaction", &json!([created]))
+        .unwrap();
+    assert_eq!(decoded["vin"], json!([]));
+    assert_eq!(decoded["vout"][0]["scriptPubKey"]["type"], "nulldata");
+}
+
+/// Signs one input of a two-of-three multisig transaction with each of two
+/// keys and merges the two half-signed copies.
+#[test]
+fn partial_multisig_signatures_are_combined() {
+    use bitcoin::{
+        PublicKey, ScriptBuf, TxOut, Witness,
+        opcodes::all::OP_CHECKMULTISIG,
+        script::Builder,
+        secp256k1::{Message, Secp256k1, SecretKey},
+        sighash::{EcdsaSighashType, SighashCache},
+    };
+    let secp = Secp256k1::new();
+    let secrets = [1_u8, 2, 3].map(|byte| SecretKey::from_slice(&[byte; 32]).unwrap());
+    let keys = secrets.map(|secret| PublicKey::new(secret.public_key(&secp)));
+    let mut script = Builder::new().push_int(2);
+    for key in &keys {
+        script = script.push_key(key);
+    }
+    let script = script
+        .push_int(3)
+        .push_opcode(OP_CHECKMULTISIG)
+        .into_script();
+    let mut unsigned = Node::new().blocks[102].txdata[1].clone();
+    unsigned.input[0].script_sig = ScriptBuf::new();
+    for wrapped in [false, true] {
+        let previous = [TxOut {
+            value: bitcoin::Amount::from_sat(5_000),
+            script_pubkey: if wrapped {
+                script.to_p2wsh()
+            } else {
+                script.to_p2sh()
+            },
+        }];
+        let half_signed = [2, 0].map(|signer: usize| {
+            let mut cache = SighashCache::new(&unsigned);
+            let kind = EcdsaSighashType::All;
+            let digest = if wrapped {
+                cache
+                    .p2wsh_signature_hash(0, &script, previous[0].value, kind)
+                    .unwrap()
+                    .to_byte_array()
+            } else {
+                cache
+                    .legacy_signature_hash(0, &script, kind.to_u32())
+                    .unwrap()
+                    .to_byte_array()
+            };
+            let signature = secp.sign_ecdsa(&Message::from_digest(digest), &secrets[signer]);
+            let signature = bitcoin::ecdsa::Signature {
+                signature,
+                sighash_type: kind,
+            };
+            let mut signed = unsigned.clone();
+            if wrapped {
+                signed.input[0].witness =
+                    Witness::from_slice(&[&[][..], &signature.to_vec(), script.as_bytes()]);
+            } else {
+                signed.input[0].script_sig = Builder::new()
+                    .push_int(0)
+                    .push_slice(signature.serialize())
+                    .push_slice(bitcoin::script::PushBytesBuf::try_from(script.to_bytes()).unwrap())
+                    .into_script();
+            }
+            signed
+        });
+        let merge = |variants: &[Transaction]| {
+            rpc::transaction::merge_signatures(variants, unsigned.clone(), &previous)
+        };
+        let signed = merge(&half_signed);
+        assert!(rpc::transaction::is_signed(&signed, 0, &previous));
+        // A complete copy wins, and one signature alone stays incomplete.
+        assert_eq!(merge(&[unsigned.clone(), signed.clone()]), signed);
+        let incomplete = merge(&half_signed[..1]);
+        assert!(!rpc::transaction::is_signed(&incomplete, 0, &previous));
+        assert_eq!(merge(&[incomplete, half_signed[1].clone()]), signed);
+    }
 }
