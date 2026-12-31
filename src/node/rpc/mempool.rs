@@ -288,7 +288,10 @@ enum Submitted {
 }
 
 impl NodeRpcOperator {
-    pub(super) fn with_pool<T>(&self, read: impl FnOnce(&TransactionAdmissionPool) -> T) -> T {
+    pub(in crate::node) fn with_pool<T>(
+        &self,
+        read: impl FnOnce(&TransactionAdmissionPool) -> T,
+    ) -> T {
         read(
             &self
                 .transaction_pool

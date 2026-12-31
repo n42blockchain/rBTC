@@ -1252,6 +1252,12 @@ impl TransactionAdmissionPool {
         Some((cluster.into_iter().collect(), vbytes))
     }
 
+    /// The admitted transaction that spends `outpoint`, if any.
+    #[must_use]
+    pub(crate) fn spender(&self, outpoint: OutPoint) -> Option<Txid> {
+        self.spent.get(&outpoint).copied()
+    }
+
     /// Describes one admitted transaction for the mempool entry RPCs.
     #[must_use]
     pub(crate) fn describe(&self, txid: Txid) -> Option<MempoolEntry> {

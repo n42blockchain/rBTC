@@ -959,6 +959,11 @@ fn chained_transactions_are_submitted_and_described() {
     );
     assert!(drain().is_empty());
 
+    let input = chain[1].input[0].previous_output;
+    let spent = json!([[{"txid": input.txid, "vout": input.vout}]]);
+    let spender = node.call("gettxspendingprevout", &spent).unwrap();
+    assert_eq!(spender[0]["spendingtxid"], json!(txids[1]));
+
     let entry = |index: usize| {
         node.call("getmempoolentry", &json!([txids[index]]))
             .unwrap()

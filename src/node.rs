@@ -4195,11 +4195,7 @@ impl NodeRpcOperator {
                 if requests.len() > 1_000 {
                     return Err(invalid());
                 }
-                let index = self
-                    .auxiliary_indexes
-                    .spent_output
-                    .as_deref()
-                    .ok_or_else(unavailable)?;
+                let index = self.auxiliary_indexes.spent_output.as_deref();
                 requests
                     .iter()
                     .map(|request| {
@@ -4214,6 +4210,14 @@ impl NodeRpcOperator {
                             .and_then(|value| u32::try_from(value).ok())
                             .ok_or_else(invalid)?;
                         let outpoint = OutPoint::new(txid, vout);
+                        if let Some(spender) = self.with_pool(|pool| pool.spender(outpoint)) {
+                            return Ok(serde_json::json!({
+                                "txid": txid,
+                                "vout": vout,
+                                "spendingtxid": spender,
+                            }));
+                        }
+                        let index = index.ok_or_else(unavailable)?;
                         let location = index.spender(outpoint).map_err(|_| storage())?;
                         Ok(location.map_or_else(
                             || serde_json::json!({"txid": txid, "vout": vout}),
