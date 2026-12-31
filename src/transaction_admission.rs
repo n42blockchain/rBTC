@@ -1258,6 +1258,20 @@ impl TransactionAdmissionPool {
         self.spent.get(&outpoint).copied()
     }
 
+    /// The admitted transactions that `transactions` would replace.
+    #[must_use]
+    pub(crate) fn conflicts(&self, transactions: &[Transaction]) -> BTreeSet<Txid> {
+        let inputs = transactions
+            .iter()
+            .flat_map(|transaction| &transaction.input);
+        let mut direct = inputs
+            .filter_map(|input| self.spender(input.previous_output))
+            .collect::<BTreeSet<_>>();
+        direct.extend(self.truc_sibling_conflicts(transactions, &direct));
+        let closures = direct.into_iter().map(|txid| self.descendant_closure(txid));
+        closures.flatten().collect()
+    }
+
     /// Describes one admitted transaction for the mempool entry RPCs.
     #[must_use]
     pub(crate) fn describe(&self, txid: Txid) -> Option<MempoolEntry> {
@@ -4193,10 +4207,13 @@ mod tests {
             })
         ));
         assert_eq!(txids(&pool), vec![original_txid]);
+        let conflicts = pool.conflicts(std::slice::from_ref(&replacement));
+        let conflicts = conflicts.into_iter().collect::<Vec<_>>();
+        assert_eq!(conflicts, [original_txid]);
         let outcome = pool
             .admit_package(&store, vec![replacement], full_rbf)
             .unwrap();
-        assert_eq!(outcome.replaced.len(), 1);
+        assert_eq!(outcome.replaced, conflicts);
         assert_eq!(txids(&pool), vec![replacement_txid]);
     }
 

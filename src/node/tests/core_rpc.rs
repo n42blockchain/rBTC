@@ -941,6 +941,7 @@ fn chained_transactions_are_submitted_and_described() {
     assert!(drain().is_empty());
     let result = submit(&raws[..2]).unwrap();
     assert_eq!(result["package_msg"], "success");
+    assert_eq!(result["replaced-transactions"], json!([]));
     let first = &result["tx-results"][chain[0].compute_wtxid().to_string()];
     let expected = json!({"txid": txids[0], "vsize": 144, "fees": {"base": 0.000_028_8}});
     assert_eq!(first, &expected);

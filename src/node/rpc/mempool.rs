@@ -254,7 +254,9 @@ pub(super) fn submit_package(node: &NodeRpcOperator, params: &Params<'_>) -> Rpc
             results.insert(result.wtxid.to_string(), entry);
         }
     }
+    let mut replaced = BTreeSet::new();
     if accepted {
+        replaced = node.with_pool(|pool| pool.conflicts(&new));
         // The child first: a drain in between then keeps it as an orphan
         // instead of refusing a parent that pays too little on its own.
         for transaction in new.into_iter().rev() {
@@ -264,6 +266,7 @@ pub(super) fn submit_package(node: &NodeRpcOperator, params: &Params<'_>) -> Rpc
     Ok(json!({
         "package_msg": if accepted { "success" } else { "transaction failed" },
         "tx-results": results,
+        "replaced-transactions": replaced,
     }))
 }
 
