@@ -4,9 +4,10 @@
 //! Error texts are fixed strings, so a caller's input is never echoed back.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     str::FromStr,
-    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+    sync::{Arc, MutexGuard, PoisonError, RwLock, RwLockReadGuard},
+    time::Instant,
 };
 
 use bitcoin::{
@@ -30,7 +31,7 @@ use rbtc::{
 };
 use serde_json::{Value, json};
 
-use super::{NodeRpcOperator, unix_time};
+use super::{NodeRpcOperator, RuntimeControl, unix_time};
 
 mod mempool;
 mod net;
@@ -114,6 +115,7 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     }),
     ("getnodeaddresses", 2, net::get_node_addresses),
     ("getrawtransaction", 3, transaction::get_raw_transaction),
+    ("getrpcinfo", 0, |node, _| Ok(get_rpc_info(node))),
     ("gettxoutproof", 2, |node, params| {
         get_tx_out_proof(&node.chain()?, params)
     }),
@@ -135,6 +137,41 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         verify_tx_out_proof(&node.chain()?, params)
     }),
 ];
+
+/// Lists one command in `getrpcinfo` for as long as it lives.
+pub(super) struct ActiveCommand<'a>(&'a RuntimeControl, u64);
+
+impl<'a> ActiveCommand<'a> {
+    pub(super) fn start(control: &'a RuntimeControl, method: &str) -> Self {
+        let mut active = control.active_commands();
+        let id = active.last_key_value().map_or(0, |(id, _)| id + 1);
+        active.insert(id, (method.to_owned(), Instant::now()));
+        Self(control, id)
+    }
+}
+
+impl Drop for ActiveCommand<'_> {
+    fn drop(&mut self) {
+        self.0.active_commands().remove(&self.1);
+    }
+}
+
+impl RuntimeControl {
+    fn active_commands(&self) -> MutexGuard<'_, BTreeMap<u64, (String, Instant)>> {
+        let active = self.active_commands.lock();
+        active.unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The log destination is not kept after the start, so `logpath` is left out.
+fn get_rpc_info(node: &NodeRpcOperator) -> Value {
+    let active = node.runtime_control.active_commands();
+    let commands = active.values().map(|(method, start)| {
+        let duration = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
+        json!({"method": method, "duration": duration})
+    });
+    json!({"active_commands": commands.collect::<Vec<_>>()})
+}
 
 const fn error(code: i64, message: &'static str) -> LocalRpcOperatorError {
     LocalRpcOperatorError { code, message }

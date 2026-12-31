@@ -1065,3 +1065,23 @@ fn network_methods_report_and_control_peers() {
         })
     );
 }
+
+#[tokio::test]
+async fn running_commands_are_listed_until_they_end() {
+    let node = Node::with_blocks(102);
+    let block = json!([serialize(&node.blocks[103]).to_lower_hex_string()]);
+    let waiting = node.operator.execute_async("submitblock", &block);
+    let info = async {
+        let empty = json!([]);
+        let info = node.operator.execute_async("getrpcinfo", &empty).await;
+        node.source.pending_blocks.lock().unwrap().drain();
+        info.unwrap().unwrap()
+    };
+    let (_, info) = tokio::join!(waiting, info);
+    let commands = info["active_commands"].as_array().unwrap();
+    let methods = commands.iter().map(|command| &command["method"]);
+    assert_eq!(methods.collect::<Vec<_>>(), ["submitblock", "getrpcinfo"]);
+    assert!(commands[0]["duration"].is_u64());
+    let left = node.call("getrpcinfo", &json!([])).unwrap();
+    assert_eq!(left, json!({"active_commands": []}));
+}

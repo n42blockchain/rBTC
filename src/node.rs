@@ -8,7 +8,7 @@ use crate::seed_name::{SeedName, SeedNameError, seed_name_wave};
 use crate::zmq_publisher::{ZmqNotifier, ZmqPublisher, ZmqPublisherConfig};
 use fs2::FileExt;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs,
     io::{self, Read, Seek, Write},
     net::{IpAddr, SocketAddr},
@@ -32,6 +32,8 @@ struct RuntimeControl {
     /// Asks the active session to end, so that the node dials another peer.
     disconnect_requested: AtomicBool,
     added_nodes: Mutex<BTreeSet<SocketAddr>>,
+    /// Running RPC commands by start order: method and start.
+    active_commands: Mutex<BTreeMap<u64, (String, Instant)>>,
 }
 
 impl RuntimeControl {
@@ -3922,6 +3924,7 @@ impl LocalRpcOperator for NodeRpcOperator {
         params: &'a serde_json::Value,
     ) -> RpcFuture<'a> {
         Box::pin(async move {
+            let _active = rpc::ActiveCommand::start(&self.runtime_control, method);
             if method == "submitblock" {
                 return Some(self.submit_block(params).await);
             }
