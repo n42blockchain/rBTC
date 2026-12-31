@@ -214,7 +214,7 @@ pub(super) fn get_descriptor_info(node: &NodeRpcOperator, params: &Params<'_>) -
 }
 
 /// Bounds the key derivations of one call: addresses times descriptor length.
-const MAX_DERIVATION_WORK: u64 = 200_000;
+const MAX_DERIVATION_WORK: u64 = 100_000;
 
 pub(super) fn derive_addresses(node: &NodeRpcOperator, params: &Params<'_>) -> RpcResult {
     let network = node.network()?;
