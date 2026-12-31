@@ -19,7 +19,7 @@ use bitcoin::secp256k1::ellswift::{ElligatorSwift, Party};
 use bitcoin::secp256k1::{All, Secp256k1, SecretKey};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::p2p::MAX_PROTOCOL_MESSAGE_LEN;
+use crate::p2p::{BYTES_RECEIVED, BYTES_SENT, MAX_PROTOCOL_MESSAGE_LEN, count_bytes};
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
 use chacha20poly1305::aead::{Aead, Payload};
@@ -986,6 +986,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> V2Transport<S> {
         let packet = self.sender.encrypt_packet(&contents, &[], false)?;
         self.stream.write_all(&packet).await?;
         self.stream.flush().await?;
+        count_bytes(&BYTES_SENT, packet.len());
         Ok(())
     }
 
@@ -1010,6 +1011,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> V2Transport<S> {
         if take < target.len() {
             self.stream.read_exact(&mut target[take..]).await?;
         }
+        count_bytes(&BYTES_RECEIVED, target.len());
         Ok(())
     }
 }

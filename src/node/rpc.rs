@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use super::{NodeRpcOperator, unix_time};
 
 mod mempool;
+mod net;
 mod psbt;
 pub(super) mod transaction;
 mod util;
@@ -43,6 +44,7 @@ type Handler = fn(&NodeRpcOperator, &Params<'_>) -> RpcResult;
 /// Method name, largest accepted parameter count, and handler.
 pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     ("analyzepsbt", 1, |_, params| psbt::analyze_psbt(params)),
+    ("clearbanned", 0, |node, _| net::clear_banned(node)),
     ("combinepsbt", 1, |_, params| psbt::combine_psbt(params)),
     (
         "combinerawtransaction",
@@ -67,7 +69,10 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     ),
     ("decodescript", 1, transaction::decode_script),
     ("deriveaddresses", 2, util::derive_addresses),
+    ("disconnectnode", 1, net::disconnect_node),
     ("finalizepsbt", 2, |_, params| psbt::finalize_psbt(params)),
+    ("getaddednodeinfo", 1, net::get_added_node_info),
+    ("getaddrmaninfo", 0, |node, _| net::get_addrman_info(node)),
     ("getbestblockhash", 0, |node, _| {
         Ok(json!(node.status.response().execution.hash))
     }),
@@ -101,16 +106,22 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     }),
     ("getmempoolentry", 1, mempool::get_entry),
     ("getmininginfo", 0, |node, _| node.get_mining_info()),
+    ("getnettotals", 0, |node, _| net::get_net_totals(node)),
     ("getnetworkhashps", 2, |node, params| {
         let blocks = params.get(0).map_or(Ok(120), integer)?;
         let height = params.get(1).map_or(Ok(-1), integer)?;
         network_hash_ps(&node.chain()?, blocks, height)
     }),
+    ("getnodeaddresses", 2, net::get_node_addresses),
     ("getrawtransaction", 3, transaction::get_raw_transaction),
     ("gettxoutproof", 2, |node, params| {
         get_tx_out_proof(&node.chain()?, params)
     }),
     ("joinpsbts", 1, |_, params| psbt::join_psbts(params)),
+    ("ping", 0, |node, _| {
+        net::ping(node);
+        Ok(Value::Null)
+    }),
     ("sendrawtransaction", 3, mempool::send_raw_transaction),
     ("submitblock", 2, mempool::submit_block_without_waiting),
     ("submitpackage", 3, mempool::submit_package),

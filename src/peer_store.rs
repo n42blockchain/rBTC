@@ -186,6 +186,19 @@ struct StoredTriedCollision {
     created_at: u32,
 }
 
+/// One stored peer address, as the network RPCs show it.
+pub(crate) struct KnownPeer {
+    pub(crate) network: &'static str,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) services: u64,
+    pub(crate) last_seen: u32,
+    /// Whether a connection to it has ever succeeded.
+    pub(crate) tried: bool,
+    /// Whether it is fresh and has no cooldown.
+    pub(crate) usable: bool,
+}
+
 /// One successful new-table peer waiting for its tried-bucket incumbent to be probed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TriedCollision {
@@ -1195,6 +1208,54 @@ impl RedbPeerStore {
         let penalties = penalties.into_iter().collect::<Vec<_>>();
         self.replace_penalties(&penalties)?;
         Ok(true)
+    }
+
+    /// Removes every address cooldown.
+    pub(crate) fn clear_discouragements(&self) -> Result<(), PeerStoreError> {
+        let _guard = self.write_guard.lock().expect("peer lock not poisoned");
+        self.replace_penalties(&[])
+    }
+
+    /// Lists every stored peer address of every network.
+    pub(crate) fn known_peers(&self, now: u32) -> Result<Vec<KnownPeer>, PeerStoreError> {
+        let penalties = self.load_penalties()?;
+        let mut peers = Vec::new();
+        for (network, records) in [
+            (None, self.load_records()?),
+            (Some("onion"), self.load_onion_records()?),
+            (Some("i2p"), self.load_i2p_records()?),
+        ] {
+            for (key, record) in records {
+                let (network, host, port) = if let Some(network) = network {
+                    // I2P destinations have no port; Core shows zero.
+                    let (host, port) = key.rsplit_once(':').unwrap_or((&key, "0"));
+                    let port = port.parse();
+                    let port = port.map_err(|_| PeerStoreError::Malformed("peer port"))?;
+                    (network, host.to_owned(), port)
+                } else {
+                    let socket = std::net::SocketAddr::from_str(&key)
+                        .map_err(|_| PeerStoreError::Malformed("peer address key"))?;
+                    let network = match socket.ip() {
+                        ip if crate::p2p::is_cjdns_address(ip) => "cjdns",
+                        ip if ip.is_ipv4() => "ipv4",
+                        _ => "ipv6",
+                    };
+                    (network, socket.ip().to_string(), socket.port())
+                };
+                let penalty = penalties.get(&key);
+                peers.push(KnownPeer {
+                    network,
+                    host,
+                    port,
+                    services: record.services,
+                    last_seen: record.last_seen,
+                    tried: record.last_success != 0,
+                    usable: !is_terrible(&record, now)
+                        && penalty.is_none_or(|penalty| penalty.discouraged_until <= now),
+                });
+            }
+        }
+        Ok(peers)
     }
 
     /// Seeds one operator-supplied routable address as an untried dial

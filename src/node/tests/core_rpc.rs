@@ -302,6 +302,12 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         ("submitpackage", json!([[raw, raw]]), -25),
         ("submitblock", json!(["zz"]), -22),
         ("submitblock", json!(["00"]), -22),
+        ("getnodeaddresses", json!([-1]), -8),
+        ("getnodeaddresses", json!([1, "ipv5"]), -8),
+        ("getaddednodeinfo", json!([1]), -3),
+        ("getaddednodeinfo", json!(["203.0.113.7:8333"]), -24),
+        ("disconnectnode", json!(["203.0.113.7:8333"]), -29),
+        ("clearbanned", json!([]), -28),
     ] {
         assert_eq!(node.call(method, &params), Err(code), "{method} {params}");
     }
@@ -979,4 +985,83 @@ async fn submitted_blocks_get_the_verdict_of_the_execution_loop() {
     let queued = node.call("submitblock", &raw(103));
     assert_eq!(queued, Ok(json!("inconclusive")));
     assert_eq!(submit(raw(103)).await, Ok(json!("duplicate")));
+}
+
+#[test]
+fn network_methods_report_and_control_peers() {
+    let directory = TempDir::new().unwrap();
+    let store = RedbPeerStore::open(directory.path().join("peers.redb"), Network::Regtest);
+    let store = Arc::new(store.unwrap());
+    let mut node = Node::new();
+    let shared = node.operator.source.as_ref().unwrap();
+    shared.install_peer_store(Some(Arc::clone(&store)));
+    let (first, second) = ("203.0.113.7:8333", "[2a01:4f8::7]:8334");
+    for address in [first, second] {
+        let added = node.call("addnode", &json!([address, "add"])).unwrap();
+        assert_eq!(added["added"], true);
+    }
+
+    let listed = node.call("getnodeaddresses", &json!([0])).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    let listed = node.call("getnodeaddresses", &json!([1, "ipv6"])).unwrap();
+    assert_eq!(listed[0]["address"], "2a01:4f8::7");
+    assert_eq!(listed[0]["port"], 8_334);
+    assert_eq!(listed[0]["network"], "ipv6");
+    assert_eq!(listed[0]["services"], 9, "NETWORK and WITNESS");
+    let count = |new: u8, tried: u8| json!({"new": new, "tried": tried, "total": new + tried});
+    let counts = node.call("getaddrmaninfo", &json!([])).unwrap();
+    assert_eq!(counts["all_networks"], count(2, 0));
+    assert_eq!(counts["ipv4"], count(1, 0));
+    assert_eq!(counts["onion"], count(0, 0));
+
+    // A banned address is not handed out until the ban is cleared.
+    node.call("setban", &json!([first, "add"])).unwrap();
+    let ipv4 = || node.call("getnodeaddresses", &json!([0, "ipv4"])).unwrap();
+    assert_eq!(ipv4(), json!([]));
+    assert_eq!(node.call("clearbanned", &json!([])), Ok(Value::Null));
+    assert_eq!(ipv4().as_array().unwrap().len(), 1);
+    assert_eq!(node.call("listbanned", &json!([])), Ok(json!([])));
+
+    let entry = |address: &str, addresses: Value| {
+        let connected = addresses != json!([]);
+        json!({"addednode": address, "connected": connected, "addresses": addresses})
+    };
+    let info = node.call("getaddednodeinfo", &json!([]));
+    assert_eq!(
+        info,
+        Ok(json!([entry(first, json!([])), entry(second, json!([]))]))
+    );
+    node.call("addnode", &json!([second, "remove"])).unwrap();
+    assert_eq!(node.call("getaddednodeinfo", &json!([second])), Err(-24));
+
+    let control = Arc::clone(&node.operator.runtime_control);
+    let asked = || control.disconnect_requested.load(Ordering::Acquire);
+    assert_eq!(node.call("disconnectnode", &json!([first])), Err(-29));
+    assert!(!asked());
+    node.operator.active_peer = Some(first.parse().unwrap());
+    let connected = json!([{"address": first, "connected": "outbound"}]);
+    let info = node.call("getaddednodeinfo", &json!([first]));
+    assert_eq!(info, Ok(json!([entry(first, connected)])));
+    assert_eq!(node.call("ping", &json!([])), Ok(Value::Null));
+    assert!(!asked());
+    assert_eq!(
+        node.call("disconnectnode", &json!([first])),
+        Ok(Value::Null)
+    );
+    assert!(asked());
+
+    // Without an inbound listener there is no upload target.
+    let totals = node.call("getnettotals", &json!([])).unwrap();
+    assert!(totals["totalbytesrecv"].is_u64() && totals["totalbytessent"].is_u64());
+    assert_eq!(
+        totals["uploadtarget"],
+        json!({
+            "timeframe": 86_400,
+            "target": 0,
+            "target_reached": false,
+            "serve_historical_blocks": true,
+            "bytes_left_in_cycle": 0,
+            "time_left_in_cycle": 0,
+        })
+    );
 }

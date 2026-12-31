@@ -27,6 +27,11 @@ struct RuntimeControl {
     shutdown_requested: AtomicBool,
     checkpoints_in_flight: AtomicUsize,
     shutdown_notify: tokio::sync::Notify,
+    /// Ends the active session's idle wait early.
+    session_wake: Arc<Notify>,
+    /// Asks the active session to end, so that the node dials another peer.
+    disconnect_requested: AtomicBool,
+    added_nodes: Mutex<BTreeSet<SocketAddr>>,
 }
 
 impl RuntimeControl {
@@ -3612,6 +3617,9 @@ const NODE_OPERATOR_RPC_METHODS: &[&str] = &[
     "stop",
 ];
 
+/// How many nodes `addnode` remembers for `getaddednodeinfo`.
+const MAX_ADDED_NODES: usize = 1_000;
+
 /// A block accepted by the context-free checks and handed to the node.
 struct QueuedSubmission {
     hash: BlockHash,
@@ -4269,6 +4277,7 @@ impl NodeRpcOperator {
     /// this node does not keep. `remove` forgets the stored candidate but
     /// does not ban it — use `setban` to keep an address from being dialed.
     fn execute_add_node(
+        &self,
         peer_store: &RedbPeerStore,
         params: &serde_json::Value,
         now: u32,
@@ -4281,6 +4290,10 @@ impl NodeRpcOperator {
             code: -32020,
             message: "Node storage failure",
         };
+        let added_nodes = || {
+            let nodes = self.runtime_control.added_nodes.lock();
+            nodes.unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         let values = params.as_array().ok_or_else(invalid)?;
         if values.len() != 2 {
             return Err(invalid());
@@ -4291,6 +4304,16 @@ impl NodeRpcOperator {
             .ok_or_else(invalid)?;
         match values[1].as_str().ok_or_else(invalid)? {
             command @ ("add" | "onetry") => {
+                if command == "add" {
+                    let mut nodes = added_nodes();
+                    if nodes.len() >= MAX_ADDED_NODES && !nodes.contains(&address) {
+                        return Err(LocalRpcOperatorError {
+                            code: -8,
+                            message: "Too many added nodes",
+                        });
+                    }
+                    nodes.insert(address);
+                }
                 let added = peer_store
                     .insert_manual(address, now)
                     .map_err(|_| storage())?;
@@ -4301,6 +4324,7 @@ impl NodeRpcOperator {
                 }))
             }
             "remove" => {
+                added_nodes().remove(&address);
                 let removed = peer_store.forget_peer(address).map_err(|_| storage())?;
                 Ok(serde_json::json!({
                     "address": address.to_string(),
@@ -4341,7 +4365,7 @@ impl NodeRpcOperator {
             })?;
         let now = unix_time().map_err(|_| storage())?;
         if method == "addnode" {
-            return Self::execute_add_node(&peer_store, params, now);
+            return self.execute_add_node(&peer_store, params, now);
         }
         if method == "listbanned" {
             if !rpc_has_no_params(params) {
@@ -13646,7 +13670,14 @@ async fn sync_validating_node(
     let mut inbound_source_lease: Option<SharedInboundSourceLease> = None;
     let inbound_transactions = Arc::new(Mutex::new(InboundTransactionQueue::default()));
     let inbound_blocks = Arc::new(Mutex::new(PendingBlockQueue::default()));
-    let submitted_blocks = Arc::new(Notify::new());
+    // A background validation has its own session beside the active one, and
+    // must not take the operator's requests.
+    let operated = validation_target.is_none().then_some(runtime_control);
+    let submitted_blocks =
+        operated.map_or_else(Arc::default, |control| Arc::clone(&control.session_wake));
+    if let Some(control) = operated {
+        control.disconnect_requested.store(false, Ordering::Release);
+    }
     let mut headers = sync_headers(
         session,
         deployment_config,
@@ -13763,6 +13794,12 @@ async fn sync_validating_node(
         loop {
             if let Some(server) = &mut api_server {
                 server.ensure_running().await?;
+            }
+            if operated.is_some_and(|control| control.disconnect_requested.load(Ordering::Acquire))
+            {
+                // The session owns the API server: let the answer out first.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                return Err(PeerRunError::transient("disconnected by the operator"));
             }
             poll_background_validation(
                 background_validation,

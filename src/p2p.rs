@@ -661,6 +661,15 @@ pub struct PeerAddress {
     pub last_seen: u32,
 }
 
+/// Bytes of whole messages received from all peers since the start.
+pub(crate) static BYTES_RECEIVED: AtomicU64 = AtomicU64::new(0);
+/// Bytes of whole messages sent to all peers since the start.
+pub(crate) static BYTES_SENT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn count_bytes(counter: &AtomicU64, bytes: usize) {
+    counter.fetch_add(bytes as u64, Ordering::Relaxed);
+}
+
 /// Cumulative payload and response-wait measurements for completed block batches.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BlockTransferStats {
@@ -1152,6 +1161,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> V1Transport<S> {
         self.stream
             .read_exact(&mut message[V1_HEADER_LEN..])
             .await?;
+        count_bytes(&BYTES_RECEIVED, message.len());
         Ok((decode_v1(&message)?, payload_len))
     }
 
@@ -1164,6 +1174,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> V1Transport<S> {
         let encoded = encode_v1(self.magic, payload);
         self.stream.write_all(&encoded).await?;
         self.stream.flush().await?;
+        count_bytes(&BYTES_SENT, encoded.len());
         Ok(())
     }
 

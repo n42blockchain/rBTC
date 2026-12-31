@@ -248,9 +248,19 @@ impl Default for InboundStatsState {
     }
 }
 
+/// An operator's request to the live inbound sessions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PeerSignal {
+    /// Ping every peer.
+    Ping,
+    /// End the session with one peer.
+    Disconnect(SocketAddr),
+}
+
 /// Shared, read-only-observable accounting for one inbound listener.
 #[derive(Debug)]
 pub struct InboundStats {
+    signals: broadcast::Sender<PeerSignal>,
     historical_upload_target_bytes: u64,
     state: Mutex<InboundStatsState>,
 }
@@ -260,9 +270,24 @@ impl InboundStats {
     #[must_use]
     pub fn new(historical_upload_target_bytes: u64) -> Self {
         Self {
+            signals: broadcast::channel(16).0,
             historical_upload_target_bytes,
             state: Mutex::new(InboundStatsState::default()),
         }
+    }
+
+    pub(crate) fn signal(&self, signal: PeerSignal) {
+        // Without a live session there is nobody to tell.
+        let _ = self.signals.send(signal);
+    }
+
+    /// Seconds until the historical upload window starts again.
+    pub(crate) fn upload_window_seconds_left(&self) -> u64 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (24_u64 * 60 * 60).saturating_sub(state.historical_window_started.elapsed().as_secs())
     }
 
     /// Returns a consistent point-in-time snapshot.
@@ -1167,8 +1192,10 @@ async fn serve_peer(
     mut transaction_relay: Option<broadcast::Receiver<TransactionRelay>>,
     account: &InboundPeerAccount,
 ) -> Result<(), InboundError> {
+    let mut signals = account.stats.signals.subscribe();
     let start_height = source.start_height().map_err(InboundError::Data)?;
     let start_height = i32::try_from(start_height).unwrap_or(i32::MAX);
+    let remote = stream.peer_addr()?;
     let mut peer = timeout(
         limits.idle_timeout,
         accept_inbound(
@@ -1236,6 +1263,7 @@ async fn serve_peer(
         enum PeerWork {
             Message(Result<NetworkMessage, P2pError>),
             Relay(Result<TransactionRelay, broadcast::error::RecvError>),
+            Signal(Result<PeerSignal, broadcast::error::RecvError>),
             Idle,
         }
         let work = tokio::select! {
@@ -1247,6 +1275,7 @@ async fn serve_peer(
                     .recv()
                     .await
             }, if transaction_relay.is_some() => PeerWork::Relay(relay),
+            signal = signals.recv() => PeerWork::Signal(signal),
             () = sleep_until(idle_deadline) => PeerWork::Idle,
         };
         let message = match work {
@@ -1278,7 +1307,17 @@ async fn serve_peer(
                 }
                 continue;
             }
-            PeerWork::Relay(Err(broadcast::error::RecvError::Lagged(_))) => continue,
+            PeerWork::Signal(Ok(PeerSignal::Ping)) => {
+                let ping = NetworkMessage::Ping(rand::random());
+                send_accounted(&mut peer, ping, &upload, account, false).await?;
+                continue;
+            }
+            PeerWork::Signal(Ok(PeerSignal::Disconnect(address))) if address == remote => {
+                return Ok(());
+            }
+            PeerWork::Relay(Err(broadcast::error::RecvError::Lagged(_))) | PeerWork::Signal(_) => {
+                continue;
+            }
             PeerWork::Relay(Err(broadcast::error::RecvError::Closed)) => {
                 transaction_relay = None;
                 continue;
@@ -2547,6 +2586,61 @@ mod tests {
         assert_eq!(stats.snapshot().completed_total, 1);
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn operator_signals_ping_and_disconnect_live_peers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stats = Arc::new(InboundStats::new(0));
+        let task = tokio::spawn(run_listener_with_stats(
+            listener,
+            Network::Regtest.magic(),
+            2,
+            "/rbtcd:signals/".to_owned(),
+            ServiceFlags::NETWORK | ServiceFlags::WITNESS,
+            InboundLimits::default(),
+            Arc::new(GenesisSource::new()),
+            Arc::clone(&stats),
+        ));
+        let mut peer = connect_outbound(
+            address,
+            Network::Regtest.magic(),
+            1,
+            "/rbtcd:signals-client/".to_owned(),
+            0,
+        )
+        .await
+        .unwrap();
+        while stats.snapshot().handshakes_total == 0 {
+            tokio::task::yield_now().await;
+        }
+        let local = stats.snapshot().peers[0].address;
+        // Wait for the messages that follow the handshake.
+        peer.ping(6).await.unwrap();
+        let uploaded = || stats.snapshot().peers[0].uploaded_bytes;
+        let before = uploaded();
+
+        // Another peer's address leaves this one connected.
+        stats.signal(PeerSignal::Disconnect(address));
+        stats.signal(PeerSignal::Ping);
+        timeout(Duration::from_secs(5), peer.ping(7))
+            .await
+            .unwrap()
+            .unwrap();
+        // The node's own ping and its answer, with a nonce of eight bytes each.
+        assert_eq!(uploaded(), before + 16);
+
+        stats.signal(PeerSignal::Disconnect(local));
+        timeout(Duration::from_secs(5), async {
+            while stats.snapshot().active != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(peer.ping(8).await.is_err());
+        task.abort();
     }
 
     #[tokio::test]
