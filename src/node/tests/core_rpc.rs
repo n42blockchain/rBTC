@@ -223,6 +223,14 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
         ),
         ("createrawtransaction", json!([[], {address: true}]), -3),
         ("createrawtransaction", json!([[], {address: -1}]), -3),
+        ("createrawtransaction", json!([[], {address: "1."}]), -3),
+        ("createrawtransaction", json!([[], {address: ".5"}]), -3),
+        ("createrawtransaction", json!([[], {address: " 1"}]), -3),
+        (
+            "createrawtransaction",
+            json!([[], {address: "0.000000001"}]),
+            -3,
+        ),
         (
             "createrawtransaction",
             json!([[], {address: 0.000_000_001}]),
@@ -527,6 +535,15 @@ fn raw_transactions_of_core_blocks_are_found_and_decoded() {
 #[test]
 fn a_transaction_without_inputs_is_created_and_decoded_as_core_does() {
     let node = Node::new();
+    let pay = |amount: Value| {
+        let output = json!({"mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB": amount});
+        node.call("createrawtransaction", &json!([[], output]))
+    };
+    assert_eq!(pay(json!("1e2")), pay(json!(100)));
+    assert_eq!(
+        pay(json!("20999999.97690001")),
+        pay(json!(20_999_999.976_900_01))
+    );
     let created = node
         .call("createrawtransaction", &json!([[], {"data": "21"}]))
         .unwrap();

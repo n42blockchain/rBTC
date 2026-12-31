@@ -41,19 +41,18 @@ pub(super) fn btc(sats: u64) -> Value {
 
 /// Core's `AmountFromValue`: a bitcoin amount as a number or a string.
 pub(super) fn amount(value: &Value) -> RpcResult<Amount> {
-    let text = match value {
-        Value::String(text) => text.clone(),
-        // Eight decimals, unless that would round the given number.
-        Value::Number(number) => number
-            .as_f64()
-            .map(|number| (number, format!("{number:.8}")))
-            .filter(|(number, text)| text.parse() == Ok(*number))
-            .map(|(_, text)| text)
-            .ok_or(error(-3, "Invalid amount"))?,
+    let number = match value {
+        // Core takes the grammar of a JSON number, without blanks around it.
+        Value::String(text) if text.contains(char::is_whitespace) => None,
+        Value::String(text) => serde_json::from_str::<f64>(text).ok(),
+        Value::Number(number) => number.as_f64(),
         _ => return Err(error(-3, "Amount is not a number or string")),
     };
-    Amount::from_str_in(&text, Denomination::Bitcoin)
-        .ok()
+    number
+        .map(|number| (number, format!("{number:.8}")))
+        // Eight decimals, unless that would round the given number.
+        .filter(|(number, text)| text.parse() == Ok(*number))
+        .and_then(|(_, text)| Amount::from_str_in(&text, Denomination::Bitcoin).ok())
         .filter(|amount| *amount <= Amount::MAX_MONEY)
         .ok_or(error(-3, "Invalid amount"))
 }
