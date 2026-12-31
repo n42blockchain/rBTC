@@ -261,7 +261,7 @@ mod tests {
         let (valid, spent, true_control) = tapscript_spend(&true_script);
         let flags = bitcoinconsensus::VERIFY_ALL_PRE_TAPROOT | bitcoinconsensus::VERIFY_TAPROOT;
 
-        verify_transaction_scripts_with_flags(&valid, &[spent.clone()], flags).unwrap();
+        verify_transaction_scripts_with_flags(&valid, std::slice::from_ref(&spent), flags).unwrap();
 
         let mut uncommitted_script = valid;
         uncommitted_script.input[0].witness =

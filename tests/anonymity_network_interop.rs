@@ -136,7 +136,7 @@ async fn serve_one_onion_peer(listener: TcpListener) -> Result<String, String> {
                     .await
                     .map_err(|error| format!("pong over onion failed: {error}"))?;
             }
-            _ => continue,
+            _ => {}
         }
     }
 }
@@ -361,7 +361,7 @@ async fn serve_one_i2p_peer(
                         }),
                 );
             }
-            _ => continue,
+            _ => {}
         }
     }
 }

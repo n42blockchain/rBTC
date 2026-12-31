@@ -8,7 +8,7 @@ step below. Do not install an unsigned binary as a production service.
 
 ## Build from source
 
-The repository pins Rust 1.85 and its dependency graph:
+The repository pins Rust 1.89 and its dependency graph:
 
 ```text
 git clone https://github.com/n42blockchain/rBTC.git

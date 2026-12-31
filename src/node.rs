@@ -22549,9 +22549,8 @@ mod tests {
         let result = timeout(Duration::from_secs(1), activate_pending_peer(pending))
             .await
             .expect("observed ready standby should still receive activation");
-        let error = match result {
-            Ok(_) => panic!("synthetic activated standby must return its test error"),
-            Err(error) => error,
+        let Err(error) = result else {
+            panic!("synthetic activated standby must return its test error")
         };
         assert_eq!(error.to_string(), "activated after readiness poll");
     }
@@ -22984,9 +22983,8 @@ mod tests {
         )
         .await
         .expect("invalid standby header should terminate the peer");
-        let error = match result {
-            Ok(_) => panic!("invalid standby header must evict the peer"),
-            Err(error) => error,
+        let Err(error) = result else {
+            panic!("invalid standby header must evict the peer")
         };
         assert_eq!(error.kind, PeerFailureKind::ProtocolViolation);
         server.await.unwrap();
@@ -23129,7 +23127,7 @@ mod tests {
             1
         );
         let (_activate, activation) = tokio::sync::oneshot::channel();
-        let error = match maintain_standby(
+        let Err(error) = maintain_standby(
             connected,
             activation,
             Duration::from_secs(60),
@@ -23139,9 +23137,8 @@ mod tests {
             None,
         )
         .await
-        {
-            Ok(_) => panic!("lagging standby must be removed"),
-            Err(error) => error,
+        else {
+            panic!("lagging standby must be removed")
         };
         assert!(error.to_string().contains("lagged by 1 messages"));
 

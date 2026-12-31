@@ -76,7 +76,7 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 fn next_session_id() -> u64 {
     // Rust 1.99 renamed this operation to `try_update`; retain `fetch_update`
-    // while the crate's supported Rust 1.85 baseline does not provide the new
+    // while the crate's supported Rust 1.89 baseline does not provide the new
     // spelling. The pinned nightly fuzz job still treats every other warning
     // as an error.
     #[allow(deprecated)]
@@ -2679,7 +2679,7 @@ fn validate_compact_block_len(
     primary: usize,
     secondary: usize,
 ) -> Result<(), P2pError> {
-    let count = primary.checked_add(secondary).unwrap_or(usize::MAX);
+    let count = primary.saturating_add(secondary);
     if count > MAX_COMPACT_BLOCK_TRANSACTIONS {
         return Err(P2pError::TooManyCompactBlockTransactions { command, count });
     }

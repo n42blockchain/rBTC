@@ -1670,7 +1670,7 @@ impl RedbChainStore {
     ) -> Result<Option<ValidationDeltaShardMigration>, ChainStoreError> {
         if self.validation_journal.is_none() {
             return Ok(None);
-        };
+        }
         let _guard = self.lock();
         let mut transaction = self.db.begin_write()?;
         self.configure(&mut transaction);

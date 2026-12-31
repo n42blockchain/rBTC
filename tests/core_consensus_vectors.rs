@@ -46,7 +46,7 @@ fn parse_core_asm(asm: &str) -> ScriptBuf {
         } else if let Some(raw) = word.strip_prefix("0x") {
             script.extend(Vec::<u8>::from_hex(raw).expect("Core vector contains valid raw hex"));
         } else if word.starts_with('\'') && word.ends_with('\'') {
-            let data = word[1..word.len() - 1].as_bytes().to_vec();
+            let data = word.as_bytes()[1..word.len() - 1].to_vec();
             let data = PushBytesBuf::try_from(data).expect("Core vector push fits script limits");
             script.extend(Builder::new().push_slice(data).into_script().into_bytes());
         } else {
