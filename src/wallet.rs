@@ -1982,6 +1982,7 @@ mod tests {
             .network(Network::Testnet)
             .create_wallet_no_persist()
             .unwrap();
+        #[allow(deprecated)] // The one-call signer is enough for a fixture.
         let complete = signer
             .sign(
                 &mut partial,
@@ -2062,6 +2063,7 @@ mod tests {
             })
             .unwrap();
         let mut partial = Psbt::from_str(&created.psbt).unwrap();
+        #[allow(deprecated)] // The one-call signer is enough for a fixture.
         Wallet::create(private_receive, private_change)
             .network(Network::Testnet)
             .create_wallet_no_persist()
