@@ -252,8 +252,17 @@ async fn an_index_ahead_of_execution_rewinds_after_a_reorganization() {
     let mut failures = Vec::new();
     let names = ["explorer", "transaction", "spent output", "basic filter"];
     // Stale blocks, new blocks executed before the indexes look, and whether
-    // the node restarts with an index half way through its rewind.
-    for (depth, executed, restart) in [(1, 0, false), (3, 0, false), (3, 1, false), (3, 1, true)] {
+    // the node restarts with an index half way through its rewind. The explorer
+    // also starts from a UTXO baseline that the reorganization takes away.
+    for (depth, executed, restart, baseline) in [
+        (1, 0, false, None),
+        (3, 0, false, None),
+        (3, 1, false, None),
+        (3, 1, true, None),
+        (1, 0, false, Some(4)),
+        (3, 1, false, Some(3)),
+        (3, 1, true, Some(3)),
+    ] {
         for (only, name) in names.into_iter().enumerate() {
             let directory = TempDir::new().unwrap();
             let path = directory.path();
@@ -281,7 +290,14 @@ async fn an_index_ahead_of_execution_rewinds_after_a_reorganization() {
                 headers.insert(block.header).unwrap();
                 let applied = execute(&stores.0, &headers, block, height);
                 if let Some(explorer) = &stores.1 {
-                    explorer.connect(height, block, &applied).unwrap();
+                    if baseline == Some(height) {
+                        let tip = stores.0.execution_tip().unwrap();
+                        explorer
+                            .replace_with_chainstate_baseline(tip, &stores.0)
+                            .unwrap();
+                    } else {
+                        explorer.connect(height, block, &applied).unwrap();
+                    }
                 }
                 for (_, index) in stores.2.enabled() {
                     index
@@ -351,13 +367,17 @@ async fn an_index_ahead_of_execution_rewinds_after_a_reorganization() {
                         error => error,
                     };
                     if let Err(error) = result {
-                        failures.push(format!("{name} {depth} {executed} {restart}: {error}"));
+                        failures.push(format!(
+                            "{name} {depth} {executed} {restart} {baseline:?}: {error}"
+                        ));
                         break;
                     }
                     let tip = chainstate.execution_tip().unwrap();
                     assert_eq!(tip.height, height - 1);
                     if let Some(explorer) = explorer {
                         assert_eq!(explorer.tip().unwrap(), tip);
+                        let rebased = explorer.baseline().unwrap().map(|tip| tip.height);
+                        assert_eq!(rebased, baseline.map(|_| fork + executed));
                     }
                     for (_, index) in indexes.enabled() {
                         assert_eq!(index.tip().unwrap(), tip);

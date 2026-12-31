@@ -14824,7 +14824,8 @@ async fn reconcile_explorer(
             kind: IndexKind::Explorer,
             best_height: initial_explorer_tip.height.min(execution_tip.height),
             required_from_height: 1,
-            utxo_baseline_height: initial_baseline.map(|tip| tip.height),
+            // A baseline that a reorganization took away is replaced below.
+            utxo_baseline_height: initial_baseline.map(|tip| tip.height.min(execution_tip.height)),
         },
         IndexHistoryAvailability {
             local_first_height: retained.first_height,
