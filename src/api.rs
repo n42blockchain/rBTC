@@ -824,7 +824,7 @@ pub fn rpc_router<I: ExplorerIndex>(
 /// One bounded operator-control extension for the authenticated local RPC.
 pub trait LocalRpcOperator: Send + Sync + 'static {
     /// Stable method names appended to `help`.
-    fn methods(&self) -> &'static [&'static str];
+    fn methods(&self) -> Vec<&'static str>;
 
     /// Executes one recognized method, or returns `None` for an unknown name.
     fn execute(
@@ -985,7 +985,7 @@ async fn execute_rpc<I: ExplorerIndex>(
                 "rbtc.getaddressutxos",
             ];
             if let Some(operator) = operator {
-                methods.extend_from_slice(operator.methods());
+                methods.extend(operator.methods());
             }
             Ok(serde_json::json!(methods))
         }

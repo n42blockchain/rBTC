@@ -1,6 +1,7 @@
 //! Embeddable node runtime and command-line adapter.
 
 mod config_file;
+mod rpc;
 
 use crate::i2p_sam::{I2pAddress, I2pSamSession};
 use crate::seed_name::{SeedName, SeedNameError, seed_name_wave};
@@ -3892,8 +3893,13 @@ impl NodeRpcOperator {
 }
 
 impl LocalRpcOperator for NodeRpcOperator {
-    fn methods(&self) -> &'static [&'static str] {
+    fn methods(&self) -> Vec<&'static str> {
+        let core = rpc::CORE_RPC_METHODS.iter().map(|(name, ..)| *name);
         NODE_OPERATOR_RPC_METHODS
+            .iter()
+            .copied()
+            .chain(core)
+            .collect()
     }
 
     /// Answers `rbtc.submitblock` with the execution loop's real verdict.
@@ -3942,7 +3948,7 @@ impl LocalRpcOperator for NodeRpcOperator {
         params: &serde_json::Value,
     ) -> Option<Result<serde_json::Value, LocalRpcOperatorError>> {
         if !NODE_OPERATOR_RPC_METHODS.contains(&method) {
-            return None;
+            return self.execute_core(method, params);
         }
         if method == "setloglevel" {
             let level = rpc_one_log_level(params);
@@ -19168,6 +19174,7 @@ fn print_version() {
 #[cfg(test)]
 mod tests {
     mod admission_resources;
+    mod core_rpc;
     mod header_resync;
     mod inbound_projection;
     mod index_recovery;

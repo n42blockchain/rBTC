@@ -366,6 +366,10 @@ impl DeploymentConfig {
         self.network
     }
 
+    pub(crate) fn signet_challenge(&self) -> Option<&[u8]> {
+        self.signet_challenge.as_deref()
+    }
+
     pub(crate) const fn minimum_block_version(&self, height: u32) -> i32 {
         minimum_block_version_for_heights(self.activation_heights, height)
     }

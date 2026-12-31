@@ -255,6 +255,11 @@ impl HeaderDag {
         self.params.network
     }
 
+    pub(crate) fn difficulty_adjustment_interval(&self) -> u32 {
+        u32::try_from(self.params.difficulty_adjustment_interval())
+            .expect("Bitcoin interval fits u32")
+    }
+
     pub(crate) fn uses_deployments(&self, deployments: &DeploymentConfig) -> bool {
         &self.deployments == deployments
     }
