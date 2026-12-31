@@ -999,19 +999,30 @@ async fn execute_rpc<I: ExplorerIndex>(
             Ok(serde_json::json!(methods))
         }
         "getblockhash" => {
-            let (height,) = rpc_one_u32(params)?;
+            let out_of_range = (-8, "Block height out of range");
+            let height = rpc_core_integer(params, 1)?;
             let block = index
-                .block(height)
+                .block(u32::try_from(height).map_err(|_| out_of_range)?)
                 .map_err(|_| (-32603, "Internal error"))?
-                .ok_or((-32001, "Block not found"))?;
+                .ok_or(out_of_range)?;
             Ok(serde_json::Value::String(block.hash))
         }
         "estimatesmartfee" => {
-            let (target,) = rpc_one_u32(params)?;
-            let target = u16::try_from(target)
+            let target = u16::try_from(rpc_core_integer(params, 2)?)
                 .ok()
                 .filter(|target| (1..=1_008).contains(target))
-                .ok_or((-32602, "Invalid params"))?;
+                .ok_or((-8, "Invalid conf_target, must be between 1 and 1008"))?;
+            // This node has one estimate for every mode.
+            match params.get(1).filter(|mode| !mode.is_null()) {
+                None => {}
+                Some(serde_json::Value::String(mode)) => {
+                    let mode = mode.to_ascii_lowercase();
+                    if !["unset", "economical", "conservative"].contains(&mode.as_str()) {
+                        return Err((-8, "Invalid estimate_mode parameter"));
+                    }
+                }
+                Some(_) => return Err((-3, "JSON value is not of the expected type")),
+            }
             let estimate = fee_estimator
                 .map(|estimator| estimator.estimate(target))
                 .transpose()
@@ -1074,6 +1085,23 @@ fn fee_rate_btc_kvb(rate_sat_vb: u64) -> serde_json::Number {
 
 fn rpc_one_u32(params: &serde_json::Value) -> Result<(u32,), (i64, &'static str)> {
     serde_json::from_value(params.clone()).map_err(|_| (-32602, "Invalid params"))
+}
+
+/// The first parameter as an integer, with the error codes of Bitcoin Core.
+fn rpc_core_integer(
+    params: &serde_json::Value,
+    maximum: usize,
+) -> Result<i64, (i64, &'static str)> {
+    let value = params
+        .as_array()
+        .filter(|values| values.len() <= maximum)
+        .and_then(|values| values.first())
+        .ok_or((-1, "Wrong number of parameters"))?;
+    value.as_i64().ok_or(if value.is_number() {
+        (-1, "JSON integer out of range")
+    } else {
+        (-3, "JSON value is not of the expected type")
+    })
 }
 
 fn rpc_one_string(
@@ -2112,7 +2140,23 @@ mod tests {
             ),
             (
                 r#"{"jsonrpc":"2.0","id":1,"method":"getblockhash","params":[1,2]}"#,
-                -32602,
+                -1,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"getblockhash","params":["1"]}"#,
+                -3,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"getblockhash","params":[-1]}"#,
+                -8,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"estimatesmartfee","params":[0]}"#,
+                -8,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"estimatesmartfee","params":[1,"x"]}"#,
+                -8,
             ),
             (
                 r#"{"jsonrpc":"2.0","id":1,"method":"rbtc.getaddressutxos","params":["invalid"]}"#,
