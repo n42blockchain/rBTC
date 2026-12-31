@@ -158,9 +158,8 @@ mining interface.
   deciding and is reported as such, never as a rejection. The synchronous
   dispatcher still answers `queued`, because it genuinely cannot wait; both
   paths queue through one helper so they cannot diverge on what they accept.
-- **It caps blocks at 32 KiB**, half the shared 64 KiB JSON-RPC body limit
-  (`src/api.rs:139`), because the hex encoding doubles the payload. Regtest
-  fixtures fit; real blocks do not.
+- ~~It caps blocks at 32 KiB.~~ Resolved: the two block submission methods take
+  the hex of a full block; every other method keeps the 64 KiB body limit.
 - **It has no reorg behaviour.** A submitted header that does not take the
   active tip is recorded and its body is dropped, deliberately: the execution
   path matches prefetched bodies positionally against the active chain, so

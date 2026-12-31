@@ -137,6 +137,8 @@ pub const MAX_AUTHORIZATION_AUDIT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_WALLET_AUDIT_BYTES: u64 = MAX_AUTHORIZATION_AUDIT_BYTES;
 /// Maximum accepted JSON-RPC request body size.
 pub const MAX_RPC_BODY_BYTES: usize = 64 * 1024;
+/// The same for a submitted block: the hex of a full block and the envelope.
+const MAX_RPC_BLOCK_BODY_BYTES: usize = 2 * 4_000_000 + MAX_RPC_BODY_BYTES;
 /// Maximum wallet broadcasts waiting for the active peer session.
 pub const WALLET_BROADCAST_QUEUE_CAPACITY: usize = 8;
 const WALLET_BROADCAST_TIMEOUT: Duration = Duration::from_secs(35);
@@ -883,7 +885,7 @@ pub fn rpc_router_with_operator<I: ExplorerIndex>(
             fee_estimator,
             operator,
         })
-        .layer(DefaultBodyLimit::max(MAX_RPC_BODY_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_RPC_BLOCK_BODY_BYTES))
         .route_layer(middleware::from_fn_with_state(
             LocalRouteSecurity { token, audit },
             require_local_auth,
@@ -909,12 +911,16 @@ impl<I> Clone for RpcState<I> {
 async fn rpc_call<I: ExplorerIndex>(
     State(state): State<RpcState<I>>,
     body: Bytes,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let Ok(request) = parse_local_rpc_request(&body) else {
-        return rpc_error(&serde_json::Value::Null, -32600, "Invalid Request");
+        if body.len() > MAX_RPC_BODY_BYTES {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let id = serde_json::Value::Null;
+        return Ok(rpc_error(&id, -32600, "Invalid Request"));
     };
     let id = request.id;
-    match execute_rpc(
+    let answer = match execute_rpc(
         state.index.as_ref(),
         state.fee_estimator.as_deref(),
         state.operator.as_deref(),
@@ -929,7 +935,8 @@ async fn rpc_call<I: ExplorerIndex>(
             "result": result
         })),
         Err((code, message)) => rpc_error(&id, code, message),
-    }
+    };
+    Ok(answer)
 }
 
 /// Checks the strict, size-bounded JSON-RPC 2.0 request envelope.
@@ -942,11 +949,13 @@ pub fn is_well_formed_local_rpc_request(input: &[u8]) -> bool {
 }
 
 fn parse_local_rpc_request(input: &[u8]) -> Result<LocalRpcRequest, ()> {
-    if input.len() > MAX_RPC_BODY_BYTES {
+    if input.len() > MAX_RPC_BLOCK_BODY_BYTES {
         return Err(());
     }
     let request = serde_json::from_slice::<LocalRpcRequest>(input).map_err(|_| ())?;
-    if request.jsonrpc != "2.0"
+    let takes_block = matches!(&*request.method, "submitblock" | "rbtc.submitblock");
+    if (input.len() > MAX_RPC_BODY_BYTES && !takes_block)
+        || request.jsonrpc != "2.0"
         || !valid_rpc_id(&request.id)
         || request.method.is_empty()
         || request.method.len() > 64
@@ -2128,16 +2137,42 @@ mod tests {
             assert_eq!(body["error"]["code"], expected_code);
         }
 
-        let oversized = app
+        for (method, padding, status) in [
+            ("help", MAX_RPC_BODY_BYTES, StatusCode::PAYLOAD_TOO_LARGE),
+            ("submitblock", MAX_RPC_BODY_BYTES, StatusCode::OK),
+            (
+                "submitblock",
+                MAX_RPC_BLOCK_BODY_BYTES,
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            let body = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}"}}"#);
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/rpc")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::from(body + &" ".repeat(padding)))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{method} {padding}");
+        }
+
+        let unread = std::iter::from_fn(|| -> Option<Result<Bytes, Infallible>> {
+            panic!("an unauthenticated body was read")
+        });
+        let unauthenticated = app
             .oneshot(
                 Request::post("/rpc")
-                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
-                    .body(Body::from(vec![b' '; MAX_RPC_BODY_BYTES + 1]))
+                    .header(header::CONTENT_LENGTH, MAX_RPC_BLOCK_BODY_BYTES)
+                    .body(Body::from_stream(tokio_stream::iter(unread)))
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[test]

@@ -987,6 +987,50 @@ async fn submitted_blocks_get_the_verdict_of_the_execution_loop() {
     assert_eq!(submit(raw(103)).await, Ok(json!("duplicate")));
 }
 
+#[tokio::test]
+async fn a_full_size_block_reaches_its_verdict_over_http() {
+    use tower::ServiceExt;
+
+    let node = Node::with_blocks(102);
+    let mut block = node.blocks[103].clone();
+    // Consensus counts four weight units for each of these bytes.
+    block.txdata[0].output.push(TxOut {
+        value: Amount::ZERO,
+        script_pubkey: ScriptBuf::from_bytes(vec![0x6a; 990_000]),
+    });
+    block.header.merkle_root = block.compute_merkle_root().unwrap();
+    while block.header.validate_pow(block.header.target()).is_err() {
+        block.header.nonce += 1;
+    }
+    let token = "r".repeat(32);
+    let directory = TempDir::new().unwrap();
+    let audit = directory.path().join("audit.jsonl");
+    let app = rpc_router_with_operator(
+        Arc::clone(node.source.explorer.as_ref().unwrap()),
+        None,
+        LocalAuthToken::new(&token).unwrap(),
+        AuthorizationAuditLog::open(audit).unwrap(),
+        Some(Arc::new(node.operator)),
+    );
+    let raw = serialize(&block).to_lower_hex_string();
+    for method in ["submitblock", "rbtc.submitblock"] {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": [raw]});
+        let request = axum::http::Request::post("/rpc")
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let decide = async {
+            let mut pending = node.source.pending_blocks.lock().unwrap().drain();
+            assert_eq!(pending[0].block, block);
+            pending.remove(0).verdict.send(Ok(())).unwrap();
+        };
+        let (response, ()) = tokio::join!(app.clone().oneshot(request), decide);
+        let body = axum::body::to_bytes(response.unwrap().into_body(), 4_096);
+        let answer: Value = serde_json::from_slice(&body.await.unwrap()).unwrap();
+        assert!(answer.get("error").is_none(), "{answer}");
+    }
+}
+
 #[test]
 fn network_methods_report_and_control_peers() {
     let directory = TempDir::new().unwrap();

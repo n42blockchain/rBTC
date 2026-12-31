@@ -3651,7 +3651,6 @@ impl NodeRpcOperator {
             .and_then(serde_json::Value::as_str)
             .filter(|_| values.len() == 1)
             .and_then(|value| Vec::<u8>::from_hex(value).ok())
-            .filter(|raw| raw.len() <= MAX_RPC_BODY_BYTES / 2)
             .ok_or(LocalRpcOperatorError {
                 code: -22,
                 message: "Block decode failed",
