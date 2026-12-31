@@ -574,6 +574,17 @@ pub trait InboundDataSource: Send + Sync + 'static {
     fn fee_filter_sat_kvb(&self) -> Result<u64, String> {
         Ok(0)
     }
+    /// Explorer index behind the authenticated local control surfaces.
+    fn explorer(&self) -> Option<Arc<crate::explorer_store::RedbExplorerIndex>> {
+        None
+    }
+    /// Every output spent by one retained active block, keyed by outpoint.
+    fn block_spent(
+        &self,
+        _hash: BlockHash,
+    ) -> Result<Option<HashMap<bitcoin::OutPoint, Utxo>>, String> {
+        Ok(None)
+    }
     /// Active-chain UTXO lookup for authenticated local control surfaces.
     fn utxo(&self, _outpoint: OutPointKey) -> Result<Option<Utxo>, String> {
         Ok(None)

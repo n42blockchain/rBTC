@@ -12,6 +12,7 @@ use std::{
 };
 
 use bitcoin::{BlockHash, Network, consensus::serialize, hashes::Hash, p2p::Magic};
+use serde_json::json;
 use thiserror::Error;
 
 use crate::{
@@ -56,6 +57,18 @@ enum ThresholdState {
     LockedIn,
     Active,
     Failed,
+}
+
+impl ThresholdState {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Defined => "defined",
+            Self::Started => "started",
+            Self::LockedIn => "locked_in",
+            Self::Active => "active",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -622,6 +635,90 @@ pub fn taproot_active(
     ) == ThresholdState::Active)
 }
 
+/// Describes every deployment after active-chain block `block`, in the shape of
+/// Core's `getdeploymentinfo`.
+pub(crate) fn deployment_info(
+    headers: &HeaderDag,
+    block: u32,
+    config: &DeploymentConfig,
+) -> serde_json::Value {
+    let heights = config.activation_heights;
+    let mut info = serde_json::Map::new();
+    for (name, height) in [
+        ("bip34", heights.bip34),
+        ("bip66", heights.bip66),
+        ("bip65", heights.bip65),
+        ("csv", heights.csv),
+        ("segwit", heights.segwit),
+    ] {
+        let active = block + 1 >= height;
+        info.insert(
+            name.to_owned(),
+            json!({"type": "buried", "active": active, "height": height}),
+        );
+    }
+    let params = config.taproot;
+    if params.start_time == NEVER_ACTIVE {
+        return info.into();
+    }
+    let state_at = |height| {
+        if params.start_time == ALWAYS_ACTIVE {
+            ThresholdState::Active
+        } else {
+            threshold_state_cached(headers, height, params, &config.taproot_state_cache)
+        }
+    };
+    let (state, next) = (state_at(block), state_at(block + 1));
+    let period_start = block - block % params.period;
+    let mut since = 0;
+    if params.start_time != ALWAYS_ACTIVE && state != ThresholdState::Defined {
+        since = period_start;
+        while since > 0 && state_at(since - params.period) == state {
+            since -= params.period;
+        }
+    }
+    let active_since = if state == ThresholdState::Active {
+        Some(since)
+    } else {
+        (next == ThresholdState::Active).then_some(block + 1)
+    };
+    let mut bip9 = json!({
+        "start_time": params.start_time,
+        "timeout": params.timeout,
+        "min_activation_height": params.min_activation_height,
+        "status": state.name(),
+        "since": since,
+        "status_next": next.name(),
+    });
+    if matches!(state, ThresholdState::Started | ThresholdState::LockedIn) {
+        let signals = (period_start..=block)
+            .filter_map(|height| headers.active_header_at(height))
+            .map(|header| signals_taproot(header.header.version.to_consensus()))
+            .collect::<Vec<_>>();
+        let elapsed = block % params.period + 1;
+        let count = signals.iter().filter(|signal| **signal).count();
+        let mut statistics = json!({"period": params.period, "elapsed": elapsed, "count": count});
+        if state == ThresholdState::Started {
+            let missed = signals.len() - count;
+            statistics["threshold"] = json!(params.threshold);
+            statistics["possible"] = json!((params.period - params.threshold) as usize >= missed);
+        }
+        bip9["bit"] = json!(TAPROOT_BIT);
+        bip9["statistics"] = statistics;
+        bip9["signalling"] = signals
+            .iter()
+            .map(|signal| if *signal { '#' } else { '-' })
+            .collect::<String>()
+            .into();
+    }
+    let mut taproot = json!({"type": "bip9", "active": active_since.is_some(), "bip9": bip9});
+    if let Some(height) = active_since {
+        taproot["height"] = json!(height);
+    }
+    info.insert("taproot".to_owned(), taproot);
+    info.into()
+}
+
 #[cfg(test)]
 fn threshold_state(
     headers: &HeaderDag,
@@ -825,7 +922,7 @@ fn script_flag_exception(network: Network, hash: BlockHash) -> Option<u32> {
     Some(exception)
 }
 
-fn is_bip30_exception(network: Network, height: u32, hash: BlockHash) -> bool {
+pub(crate) fn is_bip30_exception(network: Network, height: u32, hash: BlockHash) -> bool {
     network == Network::Bitcoin
         && ((height == 91_842
             && hash
@@ -1490,6 +1587,30 @@ mod tests {
         assert!(!taproot_active(&headers, 144, &config).unwrap());
         assert!(!taproot_active(&headers, 288, &config).unwrap());
         assert!(taproot_active(&headers, 432, &config).unwrap());
+
+        let taproot = |block| deployment_info(&headers, block, &config)["taproot"].clone();
+        assert_eq!(taproot(100)["bip9"]["status"], "defined");
+        let started = taproot(251);
+        assert_eq!(started["active"], false);
+        assert_eq!(started["bip9"]["bit"], 2);
+        assert_eq!(started["bip9"]["status"], "started");
+        assert_eq!(started["bip9"]["since"], 144);
+        assert_eq!(
+            started["bip9"]["statistics"],
+            json!({"period": 144, "elapsed": 108, "count": 108, "threshold": 108, "possible": true})
+        );
+        assert_eq!(started["bip9"]["signalling"], "#".repeat(108));
+        // Core reports a fork active from the block before its first block.
+        let locked = taproot(431);
+        assert_eq!(locked["active"], true);
+        assert_eq!(locked["height"], 432);
+        assert_eq!(locked["bip9"]["status"], "locked_in");
+        assert_eq!(locked["bip9"]["status_next"], "active");
+        assert_eq!(locked["bip9"]["since"], 288);
+        assert_eq!(
+            locked["bip9"]["statistics"],
+            json!({"period": 144, "elapsed": 144, "count": 0})
+        );
     }
 
     #[test]

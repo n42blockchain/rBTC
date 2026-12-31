@@ -5415,6 +5415,7 @@ struct NodeInboundSource {
     pending_blocks: Arc<Mutex<PendingBlockQueue>>,
     submitted_blocks: Arc<Notify>,
     basic_filter: Option<Arc<RedbAuxiliaryIndex>>,
+    explorer: Option<Arc<RedbExplorerIndex>>,
     deployments: DeploymentConfig,
     mempool_full_rbf: bool,
 }
@@ -5935,6 +5936,24 @@ impl InboundDataSource for NodeInboundSource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(transaction))
+    }
+
+    fn explorer(&self) -> Option<Arc<RedbExplorerIndex>> {
+        self.explorer.clone()
+    }
+
+    fn block_spent(&self, hash: BlockHash) -> Result<Option<HashMap<OutPoint, Utxo>>, String> {
+        let undos = self
+            .chainstate
+            .block_undo(hash)
+            .map_err(|error| error.to_string())?;
+        Ok(undos.map(|undos| {
+            undos
+                .iter()
+                .flat_map(rbtc::utxo::UtxoUndo::spent)
+                .map(|(outpoint, utxo)| (outpoint.to_outpoint(), utxo.clone()))
+                .collect()
+        }))
     }
 
     fn utxo(&self, outpoint: OutPointKey) -> Result<Option<Utxo>, String> {
@@ -13974,6 +13993,7 @@ async fn sync_validating_node(
                     pending_blocks: Arc::clone(&inbound_blocks),
                     submitted_blocks: Arc::clone(&submitted_blocks),
                     basic_filter: auxiliary_indexes.basic_filter.as_ref().map(Arc::clone),
+                    explorer: explorer.clone(),
                     deployments: deployment_config.clone(),
                     mempool_full_rbf,
                 });
@@ -19775,6 +19795,7 @@ mod tests {
                 pending_blocks: Arc::new(Mutex::new(PendingBlockQueue::default())),
                 submitted_blocks: Arc::new(Notify::new()),
                 basic_filter: None,
+                explorer: None,
                 deployments: DeploymentConfig::for_network(Network::Regtest),
                 mempool_full_rbf: true,
             },

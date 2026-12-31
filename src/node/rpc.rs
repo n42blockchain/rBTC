@@ -3,13 +3,30 @@
 //! Names, parameters, result fields and error codes follow Bitcoin Core 31.
 //! Error texts are fixed strings, so a caller's input is never echoed back.
 
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+use std::{
+    collections::{BTreeSet, HashMap},
+    str::FromStr,
+    sync::{Arc, PoisonError, RwLock, RwLockReadGuard},
+};
 
-use bitcoin::{CompactTarget, Target, block::Header, hashes::Hash, hex::DisplayHex};
+use bitcoin::{
+    Block, BlockHash, CompactTarget, MerkleBlock, Network, OutPoint, Target, Txid,
+    block::Header,
+    consensus::{deserialize, serialize},
+    hashes::Hash,
+    hex::{DisplayHex, FromHex},
+};
 use rbtc::{
-    api::LocalRpcOperatorError,
-    deployments::DeploymentConfig,
+    api::{ExplorerIndex, LocalRpcOperatorError},
+    blockchain::block_subsidy_with_interval,
+    chainstate::is_unspendable,
+    deployments::{
+        DeploymentConfig, block_deployment_context_with_config, deployment_info, halving_interval,
+        is_bip30_exception,
+    },
     headers::{HeaderDag, HeaderInfo},
+    inbound::InboundDataSource,
+    utxo::Utxo,
 };
 use serde_json::{Value, json};
 
@@ -26,8 +43,18 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
     ("getblockcount", 0, |node, _| {
         Ok(json!(node.status.response().execution.height))
     }),
+    ("getblockstats", 2, |node, params| {
+        get_block_stats(&node.chain()?, params)
+    }),
+    ("getchaintips", 0, |node, _| get_chain_tips(&node.chain()?)),
+    ("getchaintxstats", 2, |node, params| {
+        get_chain_tx_stats(&node.chain()?, params)
+    }),
     ("getconnectioncount", 0, |node, _| {
         Ok(json!(node.connection_count()))
+    }),
+    ("getdeploymentinfo", 1, |node, params| {
+        get_deployment_info(&node.chain()?, params)
     }),
     ("getdifficulty", 0, |node, _| {
         let chain = node.chain()?;
@@ -40,8 +67,14 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         let height = params.get(1).map_or(Ok(-1), integer)?;
         network_hash_ps(&node.chain()?, blocks, height)
     }),
+    ("gettxoutproof", 2, |node, params| {
+        get_tx_out_proof(&node.chain()?, params)
+    }),
     ("uptime", 0, |node, _| {
         Ok(json!(node.status.started.elapsed().as_secs()))
+    }),
+    ("verifytxoutproof", 1, |node, params| {
+        verify_tx_out_proof(&node.chain()?, params)
     }),
 ];
 
@@ -55,6 +88,7 @@ const WRONG_TYPE: LocalRpcOperatorError = error(
     "JSON value is not of the expected type for this parameter",
 );
 const NOT_READY: LocalRpcOperatorError = error(-28, "Node data is not ready");
+const BLOCK_NOT_FOUND: LocalRpcOperatorError = error(-5, "Block not found");
 const STORAGE: LocalRpcOperatorError = error(-32020, "Node storage failure");
 
 /// Positional parameters; a JSON null means the parameter was left out.
@@ -72,6 +106,10 @@ impl<'a> Params<'a> {
     fn get(&self, index: usize) -> Option<&'a Value> {
         self.0.get(index).filter(|value| !value.is_null())
     }
+
+    fn required(&self, index: usize) -> RpcResult<&'a Value> {
+        self.get(index).ok_or(INVALID_PARAMS)
+    }
 }
 
 fn string(value: &Value) -> RpcResult<&str> {
@@ -82,8 +120,23 @@ fn integer(value: &Value) -> RpcResult<i64> {
     value.as_i64().ok_or(WRONG_TYPE)
 }
 
+fn array(value: &Value) -> RpcResult<&Vec<Value>> {
+    value.as_array().ok_or(WRONG_TYPE)
+}
+
+fn hash<T: FromStr>(value: &Value) -> RpcResult<T> {
+    string(value)?
+        .parse()
+        .map_err(|_| error(-8, "Hash must be a hexadecimal string of 64 characters"))
+}
+
+fn hex(value: &Value) -> RpcResult<Vec<u8>> {
+    Vec::from_hex(string(value)?).map_err(|_| error(-8, "Parameter must be a hexadecimal string"))
+}
+
 /// One consistent read view: the executed tip and its header chain.
 struct Chain {
+    source: Arc<dyn InboundDataSource>,
     headers: Arc<RwLock<HeaderDag>>,
     deployments: DeploymentConfig,
     height: u32,
@@ -96,6 +149,55 @@ impl Chain {
 
     fn at(&self, height: u32) -> RpcResult<HeaderInfo> {
         self.headers().active_header_at(height).ok_or(STORAGE)
+    }
+
+    /// Resolves an executed active-chain block; others are not kept here.
+    fn find(&self, hash: BlockHash) -> RpcResult<HeaderInfo> {
+        let headers = self.headers();
+        headers
+            .active_height_of(hash)
+            .filter(|height| *height <= self.height)
+            .and_then(|height| headers.active_header_at(height))
+            .ok_or(BLOCK_NOT_FOUND)
+    }
+
+    fn median_time(&self, hash: BlockHash) -> RpcResult<u32> {
+        self.headers().median_time_past(hash).ok_or(STORAGE)
+    }
+
+    fn block(&self, hash: BlockHash) -> RpcResult<Block> {
+        let raw = self.source.block(hash).map_err(|_| STORAGE)?;
+        let raw = raw.ok_or(error(-1, "Block not available (pruned data)"))?;
+        deserialize(&raw).map_err(|_| STORAGE)
+    }
+
+    fn spent(&self, hash: BlockHash) -> RpcResult<HashMap<OutPoint, Utxo>> {
+        self.source
+            .block_spent(hash)
+            .map_err(|_| STORAGE)?
+            .ok_or(error(-1, "Undo data not available (pruned data)"))
+    }
+
+    fn transaction_count(&self, height: u32) -> RpcResult<Option<u32>> {
+        let Some(explorer) = self.source.explorer() else {
+            return Ok(None);
+        };
+        let block = explorer.block(height).map_err(|_| STORAGE)?;
+        Ok(block.map(|block| block.transaction_count))
+    }
+
+    /// Block holding a confirmed transaction, from the explorer index.
+    fn confirming_block(&self, txid: Txid) -> RpcResult<Option<HeaderInfo>> {
+        let Some(explorer) = self.source.explorer() else {
+            return Ok(None);
+        };
+        explorer
+            .transaction(&txid.to_string())
+            .map_err(|_| STORAGE)?
+            .and_then(|transaction| transaction.confirmed_height)
+            .filter(|height| *height <= self.height)
+            .map(|height| self.at(height))
+            .transpose()
     }
 }
 
@@ -111,6 +213,7 @@ impl NodeRpcOperator {
         let (headers, deployments) = source.template_source().ok_or(NOT_READY)?;
         let height = source.start_height().map_err(|_| STORAGE)?;
         Ok(Chain {
+            source,
             headers,
             deployments,
             height,
@@ -224,4 +327,340 @@ fn get_memory_info(params: &Params<'_>) -> RpcResult {
         "mallocinfo" => Err(error(-8, "mallocinfo mode not available")),
         _ => Err(error(-8, "unknown mode")),
     }
+}
+
+fn get_chain_tips(chain: &Chain) -> RpcResult {
+    let executed = chain.at(chain.height)?;
+    let headers = chain.headers();
+    let best = headers.active_tip();
+    let mut tips = vec![json!({
+        "height": executed.height,
+        "hash": executed.hash,
+        "branchlen": 0,
+        "status": "active",
+    })];
+    // Blocks of a branch are never kept, so a side tip is always headers-only.
+    let mut push = |tip: HeaderInfo, fork: u32| {
+        tips.push(json!({
+            "height": tip.height,
+            "hash": tip.hash,
+            "branchlen": tip.height - fork.min(executed.height),
+            "status": "headers-only",
+        }));
+    };
+    if best.height > executed.height {
+        push(best, executed.height);
+    }
+    for side in headers.side_tips() {
+        push(side.tip, side.tip.height - side.branch_length);
+    }
+    Ok(tips.into())
+}
+
+/// Blocks in Core's default one-month window, also the largest window whose
+/// transactions one call counts.
+const MAX_TX_STATS_WINDOW: u32 = 30 * 24 * 6;
+
+fn get_chain_tx_stats(chain: &Chain, params: &Params<'_>) -> RpcResult {
+    let last = match params.get(1) {
+        Some(value) => chain.find(hash(value)?)?,
+        None => chain.at(chain.height)?,
+    };
+    let longest = last.height.saturating_sub(1);
+    let count = match params.get(0) {
+        None => MAX_TX_STATS_WINDOW.min(longest),
+        Some(value) => u32::try_from(integer(value)?)
+            .ok()
+            .filter(|count| *count <= longest)
+            .ok_or(error(
+                -8,
+                "Invalid block count: should be between 0 and the block's height - 1",
+            ))?,
+    };
+    if count > MAX_TX_STATS_WINDOW {
+        return Err(error(
+            -8,
+            "Block count is above this node's 4320-block bound",
+        ));
+    }
+    let first = chain.at(last.height - count)?;
+    // The total transaction count is not tracked, so Core's optional txcount
+    // is left out, as Core does when it does not know it.
+    let mut stats = json!({
+        "time": last.header.time,
+        "window_final_block_hash": last.hash,
+        "window_final_block_height": last.height,
+        "window_block_count": count,
+    });
+    if count > 0 {
+        let interval =
+            i64::from(chain.median_time(last.hash)?) - i64::from(chain.median_time(first.hash)?);
+        stats["window_interval"] = json!(interval);
+        let transactions = (first.height + 1..=last.height)
+            .map(|height| chain.transaction_count(height))
+            .collect::<RpcResult<Option<Vec<_>>>>()?;
+        if let Some(transactions) = transactions {
+            let transactions = transactions.into_iter().map(i64::from).sum::<i64>();
+            stats["window_tx_count"] = json!(transactions);
+            if interval > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let rate = transactions as f64 / interval as f64;
+                stats["txrate"] = json!(rate);
+            }
+        }
+    }
+    Ok(stats)
+}
+
+fn get_deployment_info(chain: &Chain, params: &Params<'_>) -> RpcResult {
+    let block = match params.get(0) {
+        Some(value) => chain.find(hash(value)?)?,
+        None => chain.at(chain.height)?,
+    };
+    let flags = block_deployment_context_with_config(&chain.deployments, block.height, block.hash)
+        .script_flags;
+    let flags = [
+        (
+            "CHECKLOCKTIMEVERIFY",
+            bitcoinconsensus::VERIFY_CHECKLOCKTIMEVERIFY,
+        ),
+        (
+            "CHECKSEQUENCEVERIFY",
+            bitcoinconsensus::VERIFY_CHECKSEQUENCEVERIFY,
+        ),
+        ("DERSIG", bitcoinconsensus::VERIFY_DERSIG),
+        ("NULLDUMMY", bitcoinconsensus::VERIFY_NULLDUMMY),
+        ("P2SH", bitcoinconsensus::VERIFY_P2SH),
+        ("TAPROOT", bitcoinconsensus::VERIFY_TAPROOT),
+        ("WITNESS", bitcoinconsensus::VERIFY_WITNESS),
+    ]
+    .into_iter()
+    .filter(|(_, flag)| flags & flag != 0)
+    .map(|(name, _)| name)
+    .collect::<Vec<_>>();
+    Ok(json!({
+        "hash": block.hash,
+        "height": block.height,
+        "script_flags": flags,
+        "deployments": deployment_info(&chain.headers(), block.height, &chain.deployments),
+    }))
+}
+
+fn get_block_stats(chain: &Chain, params: &Params<'_>) -> RpcResult {
+    let info = match params.required(0)? {
+        Value::Number(height) => {
+            let height = height.as_i64().ok_or(WRONG_TYPE)?;
+            if height < 0 {
+                return Err(error(-8, "Target block height is negative"));
+            }
+            let height = u32::try_from(height).ok();
+            chain.at(height
+                .filter(|height| *height <= chain.height)
+                .ok_or(error(-8, "Target block height is after the current tip"))?)?
+        }
+        value => chain.find(hash(value)?)?,
+    };
+    let selected = params
+        .get(1)
+        .map_or(Ok([].as_slice()), |names| array(names).map(Vec::as_slice))?
+        .iter()
+        .map(string)
+        .collect::<RpcResult<Vec<_>>>()?;
+    let mut stats = block_stats(
+        &chain.block(info.hash)?,
+        &chain.spent(info.hash)?,
+        info.height,
+        chain.deployments.network(),
+    )?;
+    stats["mediantime"] = json!(chain.median_time(info.hash)?);
+    if selected.is_empty() {
+        return Ok(stats);
+    }
+    selected
+        .into_iter()
+        .map(|name| {
+            let value = stats
+                .get(name)
+                .ok_or(error(-8, "Invalid selected statistic"))?;
+            Ok((name.to_owned(), value.clone()))
+        })
+        .collect::<RpcResult<serde_json::Map<_, _>>>()
+        .map(Value::Object)
+}
+
+/// Core's `getblockstats` arithmetic; every amount is in satoshis.
+#[allow(clippy::too_many_lines)]
+fn block_stats(
+    block: &Block,
+    spent: &HashMap<OutPoint, Utxo>,
+    height: u32,
+    network: Network,
+) -> RpcResult {
+    // An outpoint, a height and the coinbase flag for every stored output.
+    const PER_UTXO_OVERHEAD: usize = 36 + 4 + 1;
+    let signed = |value: u64| i64::try_from(value).map_err(|_| STORAGE);
+    let size = |bytes: usize| signed(bytes as u64);
+    let hash = block.block_hash();
+    let uncounted_coinbase = height == 0 || is_bip30_exception(network, height, hash);
+    let (mut inputs, mut outputs, mut utxos) = (0, 0, 0);
+    let (mut size_increase, mut actual_size_increase, mut total_out) = (0, 0, 0);
+    let (mut fees, mut rates, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
+    let mut total_weight = 0;
+    let (mut segwit_count, mut segwit_size, mut segwit_weight) = (0, 0, 0);
+    for transaction in &block.txdata {
+        let coinbase = transaction.is_coinbase();
+        outputs += size(transaction.output.len())?;
+        let mut value_out = 0;
+        for output in &transaction.output {
+            value_out += signed(output.value.to_sat())?;
+            let bytes = size(output.size() + PER_UTXO_OVERHEAD)?;
+            size_increase += bytes;
+            if (coinbase && uncounted_coinbase) || is_unspendable(&output.script_pubkey) {
+                continue;
+            }
+            utxos += 1;
+            actual_size_increase += bytes;
+        }
+        if coinbase {
+            continue;
+        }
+        inputs += size(transaction.input.len())?;
+        total_out += value_out;
+        let mut value_in = 0;
+        for input in &transaction.input {
+            let previous = spent.get(&input.previous_output).ok_or(STORAGE)?;
+            value_in += signed(previous.value_sats)?;
+            let script = previous.script_pubkey.len();
+            let bytes =
+                size(8 + bitcoin::VarInt::from(script).size() + script + PER_UTXO_OVERHEAD)?;
+            size_increase -= bytes;
+            actual_size_increase -= bytes;
+        }
+        let bytes = size(transaction.total_size())?;
+        let weight = signed(transaction.weight().to_wu())?;
+        let fee = value_in - value_out;
+        if transaction
+            .input
+            .iter()
+            .any(|input| !input.witness.is_empty())
+        {
+            segwit_count += 1;
+            segwit_size += bytes;
+            segwit_weight += weight;
+        }
+        total_weight += weight;
+        sizes.push(bytes);
+        fees.push(fee);
+        rates.push((fee * 4 / weight, weight));
+    }
+    fees.sort_unstable();
+    rates.sort_unstable();
+    sizes.sort_unstable();
+    let count = size(fees.len())?;
+    let (total_fee, total_size) = (fees.iter().sum::<i64>(), sizes.iter().sum::<i64>());
+    let average = |total: i64| if count == 0 { 0 } else { total / count };
+    let first = |sorted: &[i64]| sorted.first().copied().unwrap_or_default();
+    let last = |sorted: &[i64]| sorted.last().copied().unwrap_or_default();
+    let rate = |entry: Option<&(i64, i64)>| entry.map_or(0, |(rate, _)| *rate);
+    // The feerate at the 10th, 25th, 50th, 75th and 90th weight percentile.
+    let percentiles = [10, 25, 50, 75, 90].map(|percent| {
+        let mut cumulative = 0;
+        let reached = rates.iter().find(|(_, weight)| {
+            cumulative += weight;
+            cumulative * 100 >= total_weight * percent
+        });
+        rate(reached)
+    });
+    Ok(json!({
+        "avgfee": average(total_fee),
+        "avgfeerate": if total_weight == 0 { 0 } else { total_fee * 4 / total_weight },
+        "avgtxsize": average(total_size),
+        "blockhash": hash,
+        "feerate_percentiles": percentiles,
+        "height": height,
+        "ins": inputs,
+        "maxfee": last(&fees),
+        "maxfeerate": rate(rates.last()),
+        "maxtxsize": last(&sizes),
+        "medianfee": truncated_median(&fees),
+        "mediantxsize": truncated_median(&sizes),
+        "minfee": first(&fees),
+        "minfeerate": rate(rates.first()),
+        "mintxsize": first(&sizes),
+        "outs": outputs,
+        "subsidy": block_subsidy_with_interval(height, halving_interval(network)),
+        "swtotal_size": segwit_size,
+        "swtotal_weight": segwit_weight,
+        "swtxs": segwit_count,
+        "time": block.header.time,
+        "total_out": total_out,
+        "total_size": total_size,
+        "total_weight": total_weight,
+        "totalfee": total_fee,
+        "txs": block.txdata.len(),
+        "utxo_increase": outputs - inputs,
+        "utxo_size_inc": size_increase,
+        "utxo_increase_actual": utxos - inputs,
+        "utxo_size_inc_actual": actual_size_increase,
+    }))
+}
+
+fn truncated_median(sorted: &[i64]) -> i64 {
+    let middle = sorted.len() / 2;
+    match sorted.len() {
+        0 => 0,
+        length if length % 2 == 0 => i64::midpoint(sorted[middle - 1], sorted[middle]),
+        _ => sorted[middle],
+    }
+}
+
+fn get_tx_out_proof(chain: &Chain, params: &Params<'_>) -> RpcResult {
+    let requested = array(params.required(0)?)?;
+    let mut txids = BTreeSet::new();
+    for value in requested {
+        if !txids.insert(hash::<Txid>(value)?) {
+            return Err(error(-8, "Invalid parameter, duplicated txid"));
+        }
+    }
+    let first = txids
+        .first()
+        .ok_or(error(-8, "Parameter 'txids' cannot be empty"))?;
+    let info = match params.get(1) {
+        Some(value) => chain.find(hash(value)?)?,
+        None => chain
+            .confirming_block(*first)?
+            .ok_or(error(-5, "Transaction not yet in block"))?,
+    };
+    let block = chain.block(info.hash)?;
+    let found = block
+        .txdata
+        .iter()
+        .filter(|transaction| txids.contains(&transaction.compute_txid()));
+    if found.count() != txids.len() {
+        return Err(error(
+            -5,
+            "Not all transactions found in specified or retrieved block",
+        ));
+    }
+    let proof = MerkleBlock::from_block_with_predicate(&block, |txid| txids.contains(txid));
+    Ok(json!(serialize(&proof).to_lower_hex_string()))
+}
+
+fn verify_tx_out_proof(chain: &Chain, params: &Params<'_>) -> RpcResult {
+    let proof: MerkleBlock =
+        deserialize(&hex(params.required(0)?)?).map_err(|_| error(-1, "Proof decode failed"))?;
+    let (mut matches, mut positions) = (Vec::new(), Vec::new());
+    if proof.extract_matches(&mut matches, &mut positions).is_err() {
+        return Ok(json!([]));
+    }
+    let not_found = error(-5, "Block not found in chain");
+    let info = chain
+        .find(proof.header.block_hash())
+        .map_err(|_| not_found)?;
+    let count = chain.transaction_count(info.height)?.ok_or(not_found)?;
+    // Another count means that inner nodes were passed off as transactions.
+    if count != proof.txn.num_transactions() {
+        return Ok(json!([]));
+    }
+    Ok(json!(matches))
 }

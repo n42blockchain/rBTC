@@ -4,7 +4,10 @@
 //! transition rules, median-time-past, checkpoints, and deployment activation
 //! are intentionally separate contextual validation gates.
 
-use std::{collections::HashMap, str::FromStr};
+use std::{
+    collections::{HashMap, HashSet},
+    str::FromStr,
+};
 
 use bitcoin::{
     Network,
@@ -166,7 +169,21 @@ pub struct HeaderDag {
     child_counts: Option<HashMap<BlockHash, usize>>,
     active_tip: BlockHash,
     active_chain: Vec<BlockHash>,
+    // Filled only in serving projections, which hold no side-chain headers.
+    side_tips: Vec<SideTip>,
 }
+
+/// The tip of one known branch that is not part of the active chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SideTip {
+    /// Last header of the branch.
+    pub tip: HeaderInfo,
+    /// Number of headers between the active chain and the tip.
+    pub branch_length: u32,
+}
+
+/// Most side-chain tips kept in one serving projection, highest first.
+const MAX_SIDE_TIPS: usize = 1_000;
 
 /// An atomically staged header batch.
 ///
@@ -246,6 +263,7 @@ impl HeaderDag {
             child_counts: None,
             active_tip: hash,
             active_chain: vec![hash],
+            side_tips: Vec::new(),
         }
     }
 
@@ -293,7 +311,50 @@ impl HeaderDag {
             active_tip: self.active_tip,
             active_chain: self.active_chain.clone(),
             child_counts: None,
+            side_tips: self.collect_side_tips(),
         }
+    }
+
+    /// Side-chain tips recorded by [`Self::active_chain_snapshot`].
+    #[must_use]
+    pub fn side_tips(&self) -> &[SideTip] {
+        &self.side_tips
+    }
+
+    fn collect_side_tips(&self) -> Vec<SideTip> {
+        if self.headers.len() == self.active_chain.len() {
+            return Vec::new();
+        }
+        let on_side = |info: &HeaderInfo| {
+            self.active_chain
+                .get(info.height as usize)
+                .is_none_or(|active| *active != info.hash)
+        };
+        let mut tips = self
+            .headers
+            .values()
+            .filter(|info| on_side(info))
+            .copied()
+            .collect::<Vec<_>>();
+        let parents = tips
+            .iter()
+            .map(|info| info.header.prev_blockhash)
+            .collect::<HashSet<_>>();
+        tips.retain(|info| !parents.contains(&info.hash));
+        tips.sort_unstable_by_key(|tip| (std::cmp::Reverse(tip.height), tip.hash));
+        tips.truncate(MAX_SIDE_TIPS);
+        tips.into_iter()
+            .map(|tip| {
+                let mut fork = tip;
+                while on_side(&fork) {
+                    fork = self.headers[&fork.header.prev_blockhash];
+                }
+                SideTip {
+                    tip,
+                    branch_length: tip.height - fork.height,
+                }
+            })
+            .collect()
     }
 
     /// Refreshes a serving projection, replacing only the changed active suffix.
@@ -326,6 +387,7 @@ impl HeaderDag {
             snapshot.active_chain.push(*hash);
         }
         snapshot.active_tip = self.active_tip;
+        snapshot.side_tips = self.collect_side_tips();
     }
 
     /// Returns the active-chain header at `height`.
@@ -932,6 +994,12 @@ mod tests {
         assert_active_snapshot(&source, &snapshot);
         assert!(source.get(&old_tip.hash).is_some());
         assert!(snapshot.get(&old_tip.hash).is_none());
+        // Heights 31 and 32 left the active chain together.
+        let side_tip = SideTip {
+            tip: old_tip,
+            branch_length: 2,
+        };
+        assert_eq!(snapshot.side_tips(), [side_tip]);
         let extension = mine_child(parent.block_hash(), parent.time + 1);
         source.insert_contextual(extension, extension.time).unwrap();
         source.refresh_active_chain_snapshot(&mut snapshot);
