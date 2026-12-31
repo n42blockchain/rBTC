@@ -59,7 +59,7 @@ required-features = ["mdbx"]
 [dependencies]
 ahash = "0.8.12"
 mimalloc = { version = "0.1.52", optional = true, default-features = false }
-bitcoin = { version = "=0.32.102", default-features = true }
+bitcoin = { version = "=0.32.103", default-features = true }
 bitcoinconsensus = "0.106.0"
 bdk_wallet = { version = "=3.1.0", features = ["rusqlite"] }
 axum = "0.8.9"
