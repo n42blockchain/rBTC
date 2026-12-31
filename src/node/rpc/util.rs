@@ -41,14 +41,16 @@ pub(super) fn validate_address(node: &NodeRpcOperator, params: &Params<'_>) -> R
         "scriptPubKey": script.to_hex_string(),
         "iswitness": program.is_some(),
     });
-    match script_type(&script) {
+    let kind = script_type(&script);
+    match kind {
         // Core does not say what an unknown witness version holds.
         "witness_unknown" => {}
-        kind => {
+        _ => {
             result["isscript"] = json!(!matches!(kind, "pubkeyhash" | "witness_v0_keyhash"));
         }
     }
-    if let Some(program) = program {
+    // For the anchor Core gives neither the version nor the program.
+    if let Some(program) = program.filter(|_| kind != "anchor") {
         result["witness_version"] = json!(program.version().to_num());
         let program = program.program().as_bytes();
         result["witness_program"] = json!(program.to_lower_hex_string());

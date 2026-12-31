@@ -829,6 +829,17 @@ fn message_signatures_and_addresses_match_core() {
             "witness_program": "d85c2b71d0060b09c9886aeb815e50991dda124d",
         })
     );
+    // This answer is that of Bitcoin Core 32.2.
+    assert_eq!(
+        node.call("validateaddress", &json!(["bcrt1pfeesnyr2tx"])),
+        Ok(json!({
+            "isvalid": true,
+            "address": "bcrt1pfeesnyr2tx",
+            "scriptPubKey": "51024e73",
+            "isscript": true,
+            "iswitness": true,
+        }))
+    );
     // Addresses of another network are not valid here.
     let other = node.call(
         "validateaddress",
