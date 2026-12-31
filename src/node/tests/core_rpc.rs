@@ -1129,3 +1129,54 @@ async fn running_commands_are_listed_until_they_end() {
     let left = node.call("getrpcinfo", &json!([])).unwrap();
     assert_eq!(left, json!({"active_commands": []}));
 }
+
+#[tokio::test]
+async fn admission_refuses_a_coinbase_from_the_rpc_and_from_a_peer() {
+    let node = Node::new();
+    let mut coinbase = node.blocks[103].txdata[0].clone();
+    // Without a witness the pool remembers the rejection by txid.
+    coinbase.input[0].witness.clear();
+    let raw = serialize(&coinbase).to_lower_hex_string();
+    let verdicts = node.call("testmempoolaccept", &json!([[raw]])).unwrap();
+    assert_eq!(verdicts[0]["allowed"], false);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let remote = listener.local_addr().unwrap();
+    let txid = coinbase.compute_txid();
+    let serve = async {
+        let (mut peer, _) = accept_peer(listener, peer_version(7)).await;
+        for message in [
+            NetworkMessage::Tx(coinbase),
+            NetworkMessage::Headers(Vec::new()),
+        ] {
+            peer.write_message(message).await.unwrap();
+        }
+        peer
+    };
+    let magic = Network::Regtest.magic();
+    let connect = connect_outbound(remote, magic, 8, "/rbtcd:test/".to_owned(), 0);
+    let (_peer, session) = tokio::join!(serve, connect);
+    let mut session = session.unwrap();
+    session.receive_headers().await.unwrap();
+
+    let mut headers = HeaderDag::new(Network::Regtest);
+    for block in &node.blocks[1..] {
+        headers.insert(block.header).unwrap();
+    }
+    admit_pending_peer_transactions(
+        &mut session,
+        &node.source.transaction_pool,
+        None,
+        None,
+        &VecDeque::new(),
+        &broadcast::channel(1).0,
+        &node.source.chainstate,
+        &headers,
+        &node.source.deployments,
+        true,
+        None,
+    )
+    .unwrap();
+    let pool = node.source.transaction_pool.lock().unwrap();
+    assert!(pool.is_empty() && pool.is_recently_rejected(txid));
+}

@@ -1429,6 +1429,9 @@ impl TransactionAdmissionPool {
             )?;
         }
         validate_package_bounds(&transactions)?;
+        if transactions.iter().any(Transaction::is_coinbase) {
+            return Err(TransactionPolicyError::Coinbase.into());
+        }
         self.decay_rolling_minimum_fee(now);
         // Membership and package shape do not mutate admission state. Resolve
         // them before copying retained indices, request caches and orphan data.
