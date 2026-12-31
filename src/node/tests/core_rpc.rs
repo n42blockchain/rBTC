@@ -392,6 +392,10 @@ fn chain_tips_and_transaction_statistics_cover_the_active_chain() {
     assert_eq!(stats["window_final_block_height"], 103);
     assert_eq!(stats["window_block_count"], 2);
     assert_eq!(stats["window_tx_count"], 7);
+    let genesis = node.call("getblockstats", &json!([0])).unwrap();
+    assert_eq!(genesis["txs"], 1);
+    assert_eq!(genesis["utxo_increase"], 1);
+    assert_eq!(genesis["utxo_increase_actual"], 0);
     let default = node.call("getchaintxstats", &json!([])).unwrap();
     assert_eq!(default["window_block_count"], 102);
     assert_eq!(default["window_tx_count"], 107);

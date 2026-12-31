@@ -467,6 +467,16 @@ impl RedbExplorerIndex {
 
 impl ExplorerIndex for RedbExplorerIndex {
     fn block(&self, height: u32) -> Result<Option<ExplorerBlock>, String> {
+        if height == 0 {
+            // The index starts above the genesis block, which is fixed.
+            let genesis = bitcoin::blockdata::constants::genesis_block(self.network);
+            return Ok(Some(ExplorerBlock {
+                height,
+                hash: genesis.block_hash().to_string(),
+                time: u64::from(genesis.header.time),
+                transaction_count: 1,
+            }));
+        }
         let transaction = self.db.begin_read().map_err(|error| error.to_string())?;
         let blocks = transaction
             .open_table(BLOCKS)
@@ -704,6 +714,8 @@ mod tests {
             RedbExplorerIndex::open(directory.path().join("explorer.redb"), Network::Regtest)
                 .unwrap();
         let genesis = index.tip().unwrap();
+        let summary = index.block(0).unwrap().unwrap();
+        assert_eq!(summary.hash, genesis.hash.to_string());
         let script = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([9; 20]));
         let mut coinbase = transaction(None, script.clone());
         coinbase.output.insert(

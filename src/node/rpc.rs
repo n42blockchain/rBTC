@@ -14,6 +14,7 @@ use bitcoin::{
     Block, BlockHash, CompactTarget, MerkleBlock, Network, OutPoint, Target, Txid,
     block::Header,
     consensus::{deserialize, serialize},
+    constants::genesis_block,
     hashes::Hash,
     hex::{DisplayHex, FromHex},
 };
@@ -265,12 +266,20 @@ impl Chain {
     }
 
     fn block(&self, hash: BlockHash) -> RpcResult<Block> {
+        // The genesis block is fixed, so it is not stored.
+        let genesis = genesis_block(self.deployments.network());
+        if hash == genesis.block_hash() {
+            return Ok(genesis);
+        }
         let raw = self.source.block(hash).map_err(|_| STORAGE)?;
         let raw = raw.ok_or(error(-1, "Block not available (pruned data)"))?;
         deserialize(&raw).map_err(|_| STORAGE)
     }
 
     fn spent(&self, hash: BlockHash) -> RpcResult<HashMap<OutPoint, Utxo>> {
+        if self.headers().active_height_of(hash) == Some(0) {
+            return Ok(HashMap::new());
+        }
         self.source
             .block_spent(hash)
             .map_err(|_| STORAGE)?
