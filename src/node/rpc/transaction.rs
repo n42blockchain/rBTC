@@ -384,7 +384,10 @@ pub(super) fn hex_or(value: &Value, message: &'static str) -> RpcResult<Vec<u8>>
 
 pub(super) fn decode_script(node: &NodeRpcOperator, params: &Params<'_>) -> RpcResult {
     let network = node.network()?;
-    let script = ScriptBuf::from_bytes(hex(params.required(0)?)?);
+    let script = match params.required(0)? {
+        Value::String(text) if text.is_empty() => ScriptBuf::new(),
+        script => ScriptBuf::from_bytes(hex(script)?),
+    };
     let mut entry = script_json(&script, network, false);
     let kind = script_type(&script);
     let wrappable = matches!(
@@ -484,10 +487,7 @@ pub(super) fn construct_transaction(
         Sequence::MAX
     };
     let mut input = Vec::new();
-    for entry in params
-        .get(0)
-        .map_or(Ok([].as_slice()), |value| array(value).map(Vec::as_slice))?
-    {
+    for entry in array(params.required(0)?)? {
         if !entry.is_object() {
             return Err(WRONG_TYPE);
         }
@@ -559,7 +559,8 @@ fn parse_outputs(outputs: &Value, network: Network) -> RpcResult<Vec<TxOut>> {
             if std::mem::replace(&mut has_data, true) {
                 return Err(bad("Invalid parameter, duplicate key: data"));
             }
-            let data = PushBytesBuf::try_from(hex(value)?).map_err(|_| INVALID_PARAMS)?;
+            let data = hex(value).map_err(|_| bad("Data must be hexadecimal string"))?;
+            let data = PushBytesBuf::try_from(data).map_err(|_| INVALID_PARAMS)?;
             parsed.push(TxOut {
                 value: Amount::ZERO,
                 script_pubkey: ScriptBuf::new_op_return(data),

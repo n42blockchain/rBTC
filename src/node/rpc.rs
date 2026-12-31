@@ -179,6 +179,7 @@ const fn error(code: i64, message: &'static str) -> LocalRpcOperatorError {
 }
 
 const INVALID_PARAMS: LocalRpcOperatorError = error(-32602, "Invalid params");
+const WRONG_COUNT: LocalRpcOperatorError = error(-1, "Wrong number of parameters");
 const WRONG_TYPE: LocalRpcOperatorError = error(
     -3,
     "JSON value is not of the expected type for this parameter",
@@ -195,6 +196,7 @@ impl<'a> Params<'a> {
         match params {
             Value::Null => Ok(Self(&[])),
             Value::Array(values) if values.len() <= maximum => Ok(Self(values)),
+            Value::Array(_) => Err(WRONG_COUNT),
             _ => Err(INVALID_PARAMS),
         }
     }
@@ -204,7 +206,10 @@ impl<'a> Params<'a> {
     }
 
     fn required(&self, index: usize) -> RpcResult<&'a Value> {
-        self.get(index).ok_or(INVALID_PARAMS)
+        let value = self.0.get(index).ok_or(WRONG_COUNT)?;
+        Some(value)
+            .filter(|value| !value.is_null())
+            .ok_or(WRONG_TYPE)
     }
 }
 
@@ -213,7 +218,11 @@ fn string(value: &Value) -> RpcResult<&str> {
 }
 
 fn integer(value: &Value) -> RpcResult<i64> {
-    value.as_i64().ok_or(WRONG_TYPE)
+    value.as_i64().ok_or(if value.is_number() {
+        error(-1, "JSON integer out of range")
+    } else {
+        WRONG_TYPE
+    })
 }
 
 fn boolean(value: &Value) -> RpcResult<bool> {
@@ -231,7 +240,10 @@ fn hash<T: FromStr>(value: &Value) -> RpcResult<T> {
 }
 
 fn hex(value: &Value) -> RpcResult<Vec<u8>> {
-    Vec::from_hex(string(value)?).map_err(|_| error(-8, "Parameter must be a hexadecimal string"))
+    Vec::from_hex(string(value)?)
+        .ok()
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or(error(-8, "Parameter must be a hexadecimal string"))
 }
 
 /// One consistent read view: the executed tip and its header chain.
@@ -560,8 +572,8 @@ fn get_deployment_info(chain: &Chain, params: &Params<'_>) -> RpcResult {
 
 fn get_block_stats(chain: &Chain, params: &Params<'_>) -> RpcResult {
     let info = match params.required(0)? {
-        Value::Number(height) => {
-            let height = height.as_i64().ok_or(WRONG_TYPE)?;
+        height @ Value::Number(_) => {
+            let height = integer(height)?;
             if height < 0 {
                 return Err(error(-8, "Target block height is negative"));
             }
