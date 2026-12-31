@@ -1012,10 +1012,17 @@ async fn submitted_blocks_get_the_verdict_of_the_execution_loop() {
         unsolved.header.nonce += 1;
     }
     let unsolved = json!([serialize(&unsolved).to_lower_hex_string()]);
+    let dummy = json!([unsolved[0], 1]);
+    assert_eq!(submit(dummy).await.unwrap_err().code, -3);
     assert_eq!(submit(unsolved).await, Ok(json!("high-hash")));
     for (verdict, answer) in [
         (Ok(()), Value::Null),
         (Err("bad-block".to_owned()), json!("bad-block")),
+        (Err("duplicate header 00".to_owned()), json!("duplicate")),
+        (
+            Err("unknown parent 00".to_owned()),
+            json!("prev-blk-not-found"),
+        ),
     ] {
         let decide = async {
             let mut pending = node.source.pending_blocks.lock().unwrap().drain();

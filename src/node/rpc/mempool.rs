@@ -18,7 +18,7 @@ use tokio::sync::oneshot;
 use super::{
     super::bounded_reject_reason,
     Chain, LocalRpcOperatorError, NodeRpcOperator, Params, RpcResult, STORAGE, array, boolean,
-    error, hash,
+    error, hash, string,
     transaction::{amount, btc, decode_transaction, has_valid_ops, hex_or},
 };
 
@@ -334,10 +334,16 @@ impl NodeRpcOperator {
 
     /// Core's `submitblock`: null for a connected block, else the reason.
     pub(in crate::node) async fn submit_block(&self, params: &Value) -> RpcResult {
-        match self.queue_block(&Params::new(params, 2)?)? {
+        let params = Params::new(params, 2)?;
+        params.get(1).map(string).transpose()?;
+        match self.queue_block(&params)? {
             Submitted::Answered(answer) => Ok(answer),
             Submitted::Queued(verdict) => match verdict.await {
                 Ok(Ok(())) => Ok(Value::Null),
+                Ok(Err(reason)) if reason.starts_with("unknown parent") => {
+                    Ok(json!("prev-blk-not-found"))
+                }
+                Ok(Err(reason)) if reason.starts_with("duplicate header") => Ok(json!("duplicate")),
                 Ok(Err(reason)) => Ok(json!(bounded_reject_reason(&reason))),
                 Err(_) => Err(error(
                     -32603,
