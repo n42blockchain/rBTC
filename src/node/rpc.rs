@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 
 use super::{NodeRpcOperator, unix_time};
 
+mod mempool;
 mod psbt;
 pub(super) mod transaction;
 mod util;
@@ -92,6 +93,13 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         Ok(json!(chain.at(chain.height)?.header.difficulty_float()))
     }),
     ("getmemoryinfo", 1, |_, params| get_memory_info(params)),
+    ("getmempoolancestors", 2, |node, params| {
+        mempool::get_relatives(node, params, |entry| entry.ancestors)
+    }),
+    ("getmempooldescendants", 2, |node, params| {
+        mempool::get_relatives(node, params, |entry| entry.descendants)
+    }),
+    ("getmempoolentry", 1, mempool::get_entry),
     ("getmininginfo", 0, |node, _| node.get_mining_info()),
     ("getnetworkhashps", 2, |node, params| {
         let blocks = params.get(0).map_or(Ok(120), integer)?;
@@ -103,6 +111,9 @@ pub(super) const CORE_RPC_METHODS: &[(&str, usize, Handler)] = &[
         get_tx_out_proof(&node.chain()?, params)
     }),
     ("joinpsbts", 1, |_, params| psbt::join_psbts(params)),
+    ("sendrawtransaction", 3, mempool::send_raw_transaction),
+    ("submitblock", 2, mempool::submit_block_without_waiting),
+    ("submitpackage", 3, mempool::submit_package),
     ("uptime", 0, |node, _| {
         Ok(json!(node.status.started.elapsed().as_secs()))
     }),

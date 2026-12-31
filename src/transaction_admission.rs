@@ -397,6 +397,32 @@ struct AdmittedTransaction {
     policy_vsize: usize,
     sigop_cost: u64,
     script_verification: Option<ScriptVerificationStamp>,
+    admitted_at: u32,
+    admitted_height: u32,
+}
+
+/// Fees and sizes of one admitted transaction and of its pooled relatives.
+pub(crate) struct MempoolEntry {
+    pub(crate) transaction: Arc<Transaction>,
+    pub(crate) wtxid: Wtxid,
+    pub(crate) fee_sats: u64,
+    pub(crate) policy_vsize: usize,
+    /// Wall-clock time of admission.
+    pub(crate) admitted_at: u32,
+    /// Chain height at admission.
+    pub(crate) admitted_height: u32,
+    /// Both relative sets include the transaction itself.
+    pub(crate) ancestors: BTreeSet<Txid>,
+    pub(crate) ancestor_fee_sats: u64,
+    pub(crate) ancestor_vbytes: usize,
+    pub(crate) descendants: BTreeSet<Txid>,
+    pub(crate) descendant_fee_sats: u64,
+    pub(crate) descendant_vbytes: usize,
+    pub(crate) children: BTreeSet<Txid>,
+    pub(crate) chunk_fee_sats: u64,
+    pub(crate) chunk_weight: u64,
+    /// Whether the transaction or a pooled ancestor signals BIP125.
+    pub(crate) signals_replacement: bool,
 }
 
 #[derive(Clone)]
@@ -1226,6 +1252,56 @@ impl TransactionAdmissionPool {
         Some((cluster.into_iter().collect(), vbytes))
     }
 
+    /// Describes one admitted transaction for the mempool entry RPCs.
+    #[must_use]
+    pub(crate) fn describe(&self, txid: Txid) -> Option<MempoolEntry> {
+        if self.validation_pending {
+            return None;
+        }
+        let entry = self.entry(txid)?;
+        let entries = |txids: &BTreeSet<Txid>| {
+            let entries = txids.iter().filter_map(|txid| self.entry(*txid));
+            entries.collect::<Vec<_>>()
+        };
+        let fees = |entries: &[&AdmittedTransaction]| {
+            entries.iter().map(|entry| entry.fee_sats).sum::<u64>()
+        };
+        let ancestors = self.ancestor_closure(txid);
+        let descendants = self.descendant_closure(txid);
+        let ancestor_entries = entries(&ancestors);
+        let chunks = self.chunks_for(&self.cluster_closure(txid)).ok()?;
+        let chunk = chunks
+            .into_iter()
+            .find(|chunk| chunk.members.contains(&txid))?;
+        let chunk = entries(&chunk.members.into_iter().collect());
+        Some(MempoolEntry {
+            transaction: Arc::clone(&entry.transaction),
+            wtxid: entry.wtxid,
+            fee_sats: entry.fee_sats,
+            policy_vsize: entry.policy_vsize,
+            admitted_at: entry.admitted_at,
+            admitted_height: entry.admitted_height,
+            ancestor_fee_sats: fees(&ancestor_entries),
+            ancestor_vbytes: self.closure_vbytes(&ancestors),
+            descendant_fee_sats: fees(&entries(&descendants)),
+            descendant_vbytes: self.closure_vbytes(&descendants),
+            children: self.children(txid).collect(),
+            chunk_fee_sats: fees(&chunk),
+            chunk_weight: chunk
+                .iter()
+                .map(|entry| {
+                    let weight = entry.transaction.weight().to_wu();
+                    weight.max(entry.sigop_cost * DEFAULT_BYTES_PER_SIGOP as u64)
+                })
+                .sum(),
+            signals_replacement: ancestor_entries
+                .iter()
+                .any(|entry| entry.transaction.is_explicitly_rbf()),
+            ancestors,
+            descendants,
+        })
+    }
+
     /// Reports the chunked feerate diagram of the cluster containing `txid`,
     /// or `None` when the transaction is not pooled.
     ///
@@ -1370,7 +1446,8 @@ impl TransactionAdmissionPool {
         #[cfg(test)]
         CANDIDATE_POOL_CLONES.with(|clones| clones.set(clones.get() + 1));
         let (mut candidate, _reservation) = self.admission_candidate()?;
-        let outcome = candidate.admit_package_inner(store, ordered, already_present, context)?;
+        let outcome =
+            candidate.admit_package_inner(store, ordered, already_present, context, now)?;
         candidate.validation_pending = false;
         *self = candidate;
         Ok(outcome)
@@ -1382,6 +1459,7 @@ impl TransactionAdmissionPool {
         ordered: Vec<Transaction>,
         already_present: usize,
         context: TransactionAdmissionContext,
+        now: u32,
     ) -> Result<PackageAdmissionOutcome, TransactionAdmissionError> {
         self.budget.charge(
             AdmissionStage::Graph,
@@ -1407,7 +1485,7 @@ impl TransactionAdmissionPool {
             entry.script_verification = Some(applied.script_verification);
         }
         let (accepted, replacement_fee_sats, replacement_vbytes) =
-            self.append_ordered_package(&overlay, ordered, context, use_package_feerate)?;
+            self.append_ordered_package(&overlay, ordered, context, use_package_feerate, now)?;
         if replacement_vbytes > MAX_PACKAGE_VBYTES {
             return Err(TransactionAdmissionError::PackageTooLarge {
                 vbytes: replacement_vbytes,
@@ -1640,6 +1718,7 @@ impl TransactionAdmissionPool {
         ordered: Vec<Transaction>,
         context: TransactionAdmissionContext,
         use_package_feerate: bool,
+        now: u32,
     ) -> Result<(Vec<Txid>, u64, usize), TransactionAdmissionError> {
         let mut package_spent = BTreeSet::new();
         let mut accepted = Vec::with_capacity(ordered.len());
@@ -1707,6 +1786,8 @@ impl TransactionAdmissionPool {
                 policy_vsize: applied.policy_vsize,
                 sigop_cost: applied.sigop_cost,
                 script_verification: Some(applied.script_verification),
+                admitted_at: now,
+                admitted_height: context.height.saturating_sub(1),
             });
             accepted.push(txid);
         }
@@ -3158,6 +3239,8 @@ mod tests {
                 fee_sats: 0,
                 sigop_cost: 0,
                 script_verification: None,
+                admitted_at: 0,
+                admitted_height: 0,
             });
         }
         pool.rebuild_indexes();

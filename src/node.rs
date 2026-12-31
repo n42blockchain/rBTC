@@ -3914,6 +3914,9 @@ impl LocalRpcOperator for NodeRpcOperator {
         params: &'a serde_json::Value,
     ) -> RpcFuture<'a> {
         Box::pin(async move {
+            if method == "submitblock" {
+                return Some(self.submit_block(params).await);
+            }
             if method != "rbtc.submitblock" {
                 return self.execute(method, params);
             }

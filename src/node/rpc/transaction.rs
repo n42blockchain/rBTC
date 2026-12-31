@@ -123,7 +123,7 @@ fn has_sane_scripts(transaction: &Transaction) -> bool {
             .all(|output| sane(&output.script_pubkey))
 }
 
-fn has_valid_ops(script: &Script) -> bool {
+pub(super) fn has_valid_ops(script: &Script) -> bool {
     script.instructions().all(|instruction| match instruction {
         Ok(Instruction::PushBytes(bytes)) => bytes.len() <= MAX_ELEMENT_SIZE,
         Ok(Instruction::Op(op)) => op.to_u8() <= opcodes::OP_NOP10.to_u8(),
@@ -654,10 +654,7 @@ pub(super) fn get_raw_transaction(node: &NodeRpcOperator, params: &Params<'_>) -
 
 impl NodeRpcOperator {
     pub(super) fn pooled(&self, txid: &Txid) -> Option<Transaction> {
-        self.transaction_pool
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .transaction(txid)
+        self.with_pool(|pool| pool.transaction(txid))
     }
 
     /// An unspent output of the chain or of a pooled transaction.

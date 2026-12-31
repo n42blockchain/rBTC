@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 struct Node {
     operator: NodeRpcOperator,
     blocks: Vec<Block>,
+    source: Arc<NodeInboundSource>,
     _directory: TempDir,
     _lease: SharedInboundSourceLease,
 }
@@ -19,7 +20,12 @@ fn core_chain() -> Value {
 
 impl Node {
     fn new() -> Self {
-        let blocks = core_chain()["blocks"]
+        Self::with_blocks(103)
+    }
+
+    /// A node that has only the first `height` blocks of the chain.
+    fn with_blocks(height: usize) -> Self {
+        let all_blocks = core_chain()["blocks"]
             .as_array()
             .unwrap()
             .iter()
@@ -27,6 +33,7 @@ impl Node {
                 deserialize::<Block>(&Vec::from_hex(raw.as_str().unwrap()).unwrap()).unwrap()
             })
             .collect::<Vec<_>>();
+        let blocks = &all_blocks[..=height];
         let directory = TempDir::new().unwrap();
         let path = directory.path();
         let network = Network::Regtest;
@@ -73,7 +80,7 @@ impl Node {
             height: tip.height,
             hash: tip.hash.to_string(),
         };
-        let lease = shared.install(Arc::new(NodeInboundSource {
+        let source = Arc::new(NodeInboundSource {
             headers: Arc::new(RwLock::new(headers.active_chain_snapshot())),
             chainstate: Arc::new(chainstate),
             ledger: Arc::new(ledger),
@@ -85,10 +92,12 @@ impl Node {
             explorer: Some(Arc::new(explorer)),
             deployments,
             mempool_full_rbf: true,
-        }));
+        });
+        let lease = shared.install(Arc::clone(&source) as Arc<dyn InboundDataSource>);
         Self {
             operator,
-            blocks,
+            blocks: all_blocks,
+            source,
             _directory: directory,
             _lease: lease,
         }
@@ -120,6 +129,7 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
     let key = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
     let ranged = checked(&format!("wpkh({TPUB}/1/1/*)"));
     let single = checked(&format!("wpkh({TPUB}/1/1/0)"));
+    let raw = serialize(&node.blocks[103].txdata[1]).to_lower_hex_string();
     let empty_psbt = node.call("createpsbt", &json!([[], []])).unwrap();
     let address = "mpLQjfK79b7CCV4VMJWEWAj5Mpx8Up5zxB";
     for (method, params, code) in [
@@ -277,6 +287,21 @@ fn new_methods_reject_bad_parameters_with_core_error_codes() {
             json!([checked(&format!("pk({TPUB})"))]),
             -5,
         ),
+        ("getmempoolentry", json!([unknown]), -5),
+        ("getmempoolancestors", json!([unknown]), -5),
+        ("getmempoolancestors", json!([unknown, 1]), -3),
+        ("getmempooldescendants", json!([unknown]), -5),
+        ("sendrawtransaction", json!(["00"]), -22),
+        ("sendrawtransaction", json!([raw, 1]), -8),
+        ("sendrawtransaction", json!([raw, "x"]), -3),
+        ("sendrawtransaction", json!([raw, 0, true]), -3),
+        ("sendrawtransaction", json!([raw]), -27),
+        ("submitpackage", json!([[]]), -8),
+        ("submitpackage", json!([vec![&raw; 26]]), -8),
+        ("submitpackage", json!([["00"]]), -22),
+        ("submitpackage", json!([[raw, raw]]), -25),
+        ("submitblock", json!(["zz"]), -22),
+        ("submitblock", json!(["00"]), -22),
     ] {
         assert_eq!(node.call(method, &params), Err(code), "{method} {params}");
     }
@@ -824,4 +849,134 @@ fn multisig_addresses_pay_to_their_redeem_script() {
         };
         assert_eq!(&created["address"], expected);
     }
+}
+
+/// Block 103 has four transactions, each spending the one before it. A node at
+/// block 102 takes them as unconfirmed transactions.
+#[test]
+fn chained_transactions_are_submitted_and_described() {
+    let node = Node::with_blocks(102);
+    let chain = &node.blocks[103].txdata[1..];
+    let raws = chain
+        .iter()
+        .map(|transaction| serialize(transaction).to_lower_hex_string())
+        .collect::<Vec<_>>();
+    let txids = chain
+        .iter()
+        .map(|transaction| transaction.compute_txid().to_string())
+        .collect::<Vec<_>>();
+    let drain = || node.source.pending_transactions.lock().unwrap().drain();
+
+    let send = |raw: &str, rate: f64| node.call("sendrawtransaction", &json!([raw, rate]));
+    assert_eq!(send(&raws[1], 0.1), Err(-25), "its parent is unknown");
+    // 2,880 satoshis for 144 virtual bytes.
+    assert_eq!(send(&raws[0], 0.000_19), Err(-25));
+    assert!(drain().is_empty());
+    assert_eq!(send(&raws[0], 0.000_2), Ok(json!(txids[0])));
+    assert_eq!(drain(), chain[..1]);
+    let coinbase = serialize(&node.blocks[103].txdata[0]).to_lower_hex_string();
+    assert_eq!(send(&coinbase, 0.1), Err(-26));
+
+    let submit = |raws: &[String]| node.call("submitpackage", &json!([raws]));
+    assert_eq!(submit(&raws[..3]), Err(-25), "a grandparent is no parent");
+    let missing = submit(&raws[1..3]).unwrap();
+    assert_eq!(missing["package_msg"], "transaction failed");
+    assert!(drain().is_empty());
+    let result = submit(&raws[..2]).unwrap();
+    assert_eq!(result["package_msg"], "success");
+    let first = &result["tx-results"][chain[0].compute_wtxid().to_string()];
+    let expected = json!({"txid": txids[0], "vsize": 144, "fees": {"base": 0.000_028_8}});
+    assert_eq!(first, &expected);
+    assert_eq!(drain().len(), 2);
+
+    let context = transaction_admission_context(
+        &node.source.chainstate,
+        &node.source.headers.read().unwrap(),
+        &node.source.deployments,
+        true,
+    )
+    .unwrap();
+    node.operator
+        .transaction_pool
+        .lock()
+        .unwrap()
+        .admit_package_at(
+            node.source.chainstate.as_ref(),
+            chain.to_vec(),
+            context,
+            1_700_000_000,
+        )
+        .unwrap();
+    // The first one is known now, and is not queued a second time.
+    assert_eq!(send(&raws[0], 0.1), Ok(json!(txids[0])));
+    assert_eq!(
+        submit(&raws[..2]).unwrap()["tx-results"],
+        result["tx-results"]
+    );
+    assert!(drain().is_empty());
+
+    let entry = |index: usize| {
+        node.call("getmempoolentry", &json!([txids[index]]))
+            .unwrap()
+    };
+    let second = entry(1);
+    assert_eq!(second["time"], 1_700_000_000);
+    assert_eq!(second["height"], 102);
+    assert_eq!(second["ancestorcount"], 2);
+    assert_eq!(second["descendantcount"], 3);
+    assert_eq!(second["depends"], json!([txids[0]]));
+    assert_eq!(second["spentby"], json!([txids[2]]));
+    // Core recorded a total fee of 85,560 satoshis for this block.
+    assert_eq!(entry(3)["fees"]["ancestor"], 0.000_855_6);
+    assert_eq!(entry(0)["fees"]["descendant"], 0.000_855_6);
+    let relatives = |method: &str| node.call(method, &json!([txids[1]])).unwrap();
+    assert_eq!(relatives("getmempoolancestors"), json!([txids[0]]));
+    let descendants = relatives("getmempooldescendants");
+    assert_eq!(descendants.as_array().unwrap().len(), 2);
+    let verbose = node.call("getmempoolancestors", &json!([txids[1], true]));
+    assert_eq!(verbose.unwrap()[&txids[0]], entry(0));
+
+    // Pooled parents supply the outputs that signatures and fees depend on.
+    let combined = node.call("combinerawtransaction", &json!([[raws[1]]]));
+    assert_eq!(combined, Ok(json!(raws[1])));
+    let psbt = node.call("converttopsbt", &json!([raws[1], true])).unwrap();
+    let updated = node.call("utxoupdatepsbt", &json!([psbt])).unwrap();
+    let analysis = node.call("analyzepsbt", &json!([updated])).unwrap();
+    assert_eq!(analysis["fee"], second["fees"]["base"]);
+}
+
+#[tokio::test]
+async fn submitted_blocks_get_the_verdict_of_the_execution_loop() {
+    let node = Node::with_blocks(102);
+    let raw = |height: usize| json!([serialize(&node.blocks[height]).to_lower_hex_string()]);
+    let operator = &node.operator;
+    let submit = |params: Value| async move { operator.submit_block(&params).await };
+    assert_eq!(submit(raw(102)).await, Ok(json!("duplicate")));
+    let mut unsolved = node.blocks[103].clone();
+    while unsolved
+        .header
+        .validate_pow(unsolved.header.target())
+        .is_ok()
+    {
+        unsolved.header.nonce += 1;
+    }
+    let unsolved = json!([serialize(&unsolved).to_lower_hex_string()]);
+    assert_eq!(submit(unsolved).await, Ok(json!("high-hash")));
+    for (verdict, answer) in [
+        (Ok(()), Value::Null),
+        (Err("bad-block".to_owned()), json!("bad-block")),
+    ] {
+        let decide = async {
+            let mut pending = node.source.pending_blocks.lock().unwrap().drain();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].block, node.blocks[103]);
+            pending.remove(0).verdict.send(verdict).unwrap();
+        };
+        let (result, ()) = tokio::join!(submit(raw(103)), decide);
+        assert_eq!(result, Ok(answer));
+    }
+    // Without a wait there is no verdict yet.
+    let queued = node.call("submitblock", &raw(103));
+    assert_eq!(queued, Ok(json!("inconclusive")));
+    assert_eq!(submit(raw(103)).await, Ok(json!("duplicate")));
 }
