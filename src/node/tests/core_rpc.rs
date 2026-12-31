@@ -920,6 +920,8 @@ fn chained_transactions_are_submitted_and_described() {
     assert_eq!(drain(), chain[..1]);
     let coinbase = serialize(&node.blocks[103].txdata[0]).to_lower_hex_string();
     assert_eq!(send(&coinbase, 0.1), Err(-26));
+    let known = serialize(&node.blocks[102].txdata[0]).to_lower_hex_string();
+    assert_eq!(send(&known, 0.1), Err(-27));
 
     let submit = |raws: &[String]| node.call("submitpackage", &json!([raws]));
     assert_eq!(submit(&raws[..3]), Err(-25), "a grandparent is no parent");

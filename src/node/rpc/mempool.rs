@@ -113,9 +113,6 @@ fn submitted(value: &Value, max_burn: u64) -> RpcResult<Transaction> {
     let transaction = decode_transaction(&hex_or(value, FAILED)?, None)
         .filter(|transaction| !transaction.input.is_empty())
         .ok_or(error(-22, FAILED))?;
-    if transaction.is_coinbase() {
-        return Err(error(-26, "coinbase"));
-    }
     let burns = |script: &ScriptBuf| is_unspendable(script) || !has_valid_ops(script);
     let mut outputs = transaction.output.iter();
     if outputs.any(|output| output.value.to_sat() > max_burn && burns(&output.script_pubkey)) {
@@ -141,9 +138,11 @@ pub(super) fn send_raw_transaction(node: &NodeRpcOperator, params: &Params<'_>) 
         return Err(error(-27, "Transaction outputs already in utxo set"));
     }
     for input in &transaction.input {
-        if node
-            .previous_output(&chain, input.previous_output)?
-            .is_none()
+        // Admission below refuses a coinbase by name.
+        if !transaction.is_coinbase()
+            && node
+                .previous_output(&chain, input.previous_output)?
+                .is_none()
         {
             return Err(error(-25, "bad-txns-inputs-missingorspent"));
         }
