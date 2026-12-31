@@ -446,6 +446,10 @@ optional where appropriate, and host-runtime compatible.
   vbytes, and the enforced 64-tx/101-kvB bounds, and reports a clear miss
   for a transaction not in the pool. `getmempoolfeeratediagram` remains with
   the feerate-diagram item below because it depends on linearization.
+- [x] Core-named node RPCs. 46 methods answer from state the node already
+  holds, with Core 31's parameters, fields and error codes; the README lists
+  them. Methods that need a private key, a new index, an unbounded scan or a
+  change of validation stay out.
 - [x] Exact Core 31 replacement feerate-diagram and sibling-eviction ordering.
   The pure layer shipped 2026-08-13 in `src/feerate_diagram.rs` with property
   tests and a fuzz target (which caught a real constructor-boundary overflow

@@ -8,6 +8,21 @@ Semantic Versioning; a release tag must exactly equal `v` plus the version in
 
 ### Added
 
+- 46 operator RPCs with Bitcoin Core 31's names, positional parameters,
+  result fields and error codes, on the same authenticated and bounded
+  route: `analyzepsbt`, `clearbanned`, `combinepsbt`,
+  `combinerawtransaction`, `converttopsbt`, `createmultisig`, `createpsbt`,
+  `createrawtransaction`, `decodepsbt`, `decoderawtransaction`,
+  `decodescript`, `deriveaddresses`, `disconnectnode`, `finalizepsbt`,
+  `getaddednodeinfo`, `getaddrmaninfo`, `getbestblockhash`, `getblockcount`,
+  `getblockstats`, `getchaintips`, `getchaintxstats`, `getconnectioncount`,
+  `getdeploymentinfo`, `getdescriptorinfo`, `getdifficulty`,
+  `getmemoryinfo`, `getmempoolancestors`, `getmempooldescendants`,
+  `getmempoolentry`, `getmininginfo`, `getnettotals`, `getnetworkhashps`,
+  `getnodeaddresses`, `getrawtransaction`, `getrpcinfo`, `gettxoutproof`,
+  `joinpsbts`, `ping`, `sendrawtransaction`, `submitblock`, `submitpackage`,
+  `uptime`, `utxoupdatepsbt`, `validateaddress`, `verifymessage`,
+  `verifytxoutproof`. Descriptors with private keys are refused.
 - `--snapshot-overlay-flush-batches N` (1–64) and
   `--snapshot-overlay-flush-coins` put an engine-agnostic write-back layer in
   front of the MDBX or redb overlay during snapshot catch-up: the last N
