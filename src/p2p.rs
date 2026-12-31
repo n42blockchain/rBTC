@@ -2100,6 +2100,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> PeerSession<S> {
                 count: locator_hashes.len(),
             });
         }
+        // The reply covers every announcement that came before the request. If
+        // one were read in its place, each later round would lag behind.
+        self.pending_messages.retain(|(message, payload_len)| {
+            let announcement = matches!(message, NetworkMessage::Headers(_));
+            if announcement {
+                self.pending_message_bytes -= payload_len;
+            }
+            !announcement
+        });
         let request = GetHeadersMessage {
             version: PROTOCOL_VERSION,
             locator_hashes,
@@ -4715,6 +4724,45 @@ mod tests {
         });
 
         assert_eq!(client.await.unwrap(), (vec![expected], 0));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_headers_request_replaces_the_announcements_before_it() {
+        let first = bitcoin::blockdata::constants::genesis_block(Network::Regtest).header;
+        let second = bitcoin::block::Header { nonce: 7, ..first };
+        let (client_stream, server_stream) = duplex(16 * 1024);
+        let client = tokio::spawn(async move {
+            let mut session = PeerSession::new(
+                PeerTransport::V1(V1Transport::new(client_stream, Network::Regtest.magic())),
+                version(1),
+            );
+            session.ping(42).await.unwrap();
+            let hash = BlockHash::all_zeros();
+            session.request_headers(vec![hash], hash).await.unwrap();
+            let kept = session.pending_messages.clone();
+            assert_eq!(kept, [(NetworkMessage::Addr(Vec::new()), 1)]);
+            assert_eq!(session.pending_message_bytes, 1);
+            session.receive_headers().await.unwrap()
+        });
+        let server = tokio::spawn(async move {
+            let mut transport = V1Transport::new(server_stream, Network::Regtest.magic());
+            for message in [
+                NetworkMessage::Headers(vec![first]),
+                NetworkMessage::Addr(Vec::new()),
+                NetworkMessage::Headers(vec![second]),
+                NetworkMessage::Pong(42),
+            ] {
+                transport.write_message(message).await.unwrap();
+            }
+            for _ in ["ping", "getheaders"] {
+                transport.read_message().await.unwrap();
+            }
+            let reply = NetworkMessage::Headers(vec![first, second]);
+            transport.write_message(reply).await.unwrap();
+        });
+
+        assert_eq!(client.await.unwrap(), [first, second]);
         server.await.unwrap();
     }
 
