@@ -25,7 +25,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Require accepted evidence for the frozen release source
@@ -57,7 +57,7 @@ jobs:
       rustc_version: ${{ steps.metadata.outputs.rustc_version }}
       publish: ${{ steps.metadata.outputs.publish }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
@@ -142,7 +142,7 @@ jobs:
     needs: signing-preflight
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
       - uses: taiki-e/install-action@c44f6b046f1c29ae5918b1e0bfdbb2f1813836fd # v2.84.1
         with:
@@ -168,7 +168,7 @@ jobs:
             rbtcd-x86_64-unknown-linux-gnu.sha256
       - name: Attest Linux provenance
         id: provenance
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/rbtcd-x86_64-unknown-linux-gnu
       - name: Retain Linux provenance bundle
@@ -177,7 +177,7 @@ jobs:
           dist/rbtcd-x86_64-unknown-linux-gnu.provenance.sigstore.json
       - name: Attest release SBOM
         id: sbom
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/rbtcd-x86_64-unknown-linux-gnu
           sbom-path: dist/rbtc.cdx.json
@@ -185,7 +185,7 @@ jobs:
         shell: bash
         run: cp "${{ steps.sbom.outputs.bundle-path }}" \
           dist/rbtc.sbom.sigstore.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rbtc-x86_64-unknown-linux-gnu-release
           path: dist/
@@ -195,7 +195,7 @@ jobs:
     needs: signing-preflight
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
         with:
           targets: aarch64-unknown-linux-gnu
@@ -218,14 +218,14 @@ jobs:
             rbtcd-aarch64-unknown-linux-gnu.sha256
       - name: Attest native provenance
         id: provenance
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/rbtcd-aarch64-unknown-linux-gnu
       - name: Retain provenance bundle
         shell: bash
         run: cp "${{ steps.provenance.outputs.bundle-path }}" \
           dist/rbtcd-aarch64-unknown-linux-gnu.provenance.sigstore.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rbtc-aarch64-unknown-linux-gnu-release
           path: dist/
@@ -244,7 +244,7 @@ jobs:
             target: aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
         with:
           targets: ${{ matrix.target }}
@@ -333,7 +333,7 @@ jobs:
             >"$artifact.sha256"
       - name: Attest signed and notarized macOS artifact
         id: provenance
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: |
             dist/rbtcd-${{ matrix.target }}
@@ -343,7 +343,7 @@ jobs:
         shell: bash
         run: cp "${{ steps.provenance.outputs.bundle-path }}" \
           "dist/rbtcd-${{ matrix.target }}.provenance.sigstore.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rbtc-${{ matrix.target }}-release
           path: dist/
@@ -354,7 +354,7 @@ jobs:
     environment: release-signing
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e7034d06f556bc56f6786eea364de027532b4da5 # 1.89.0
         with:
           targets: x86_64-pc-windows-msvc
@@ -431,14 +431,14 @@ jobs:
           "$digest  $artifact" | Set-Content -NoNewline "dist/$artifact.sha256"
       - name: Attest signed Windows provenance
         id: provenance
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/rbtcd-x86_64-pc-windows-msvc.exe
       - name: Retain provenance bundle
         shell: pwsh
         run: Copy-Item "${{ steps.provenance.outputs.bundle-path }}" `
           "dist/rbtcd-x86_64-pc-windows-msvc.provenance.sigstore.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rbtc-x86_64-pc-windows-msvc-release
           path: dist/
@@ -453,8 +453,8 @@ jobs:
       - signed-windows
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: rbtc-*-release
           path: dist
@@ -472,7 +472,7 @@ jobs:
           scripts/verify-release-manifest.sh dist/RELEASE-MANIFEST.tsv dist
       - name: Sign common release identity with GitHub/Sigstore OIDC
         id: manifest_attestation
-        uses: actions/attest@f7c74d28b9d84cb8768d0b8ca14a4bac6ef463e6 # v4.2.0
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
           subject-path: dist/RELEASE-MANIFEST.tsv
       - name: Retain offline-verifiable manifest signature bundle
@@ -486,7 +486,7 @@ jobs:
             xargs -0 sha256sum >SHA256SUMS
       - name: Verify assembled release after signing
         run: scripts/verify-release-manifest.sh dist/RELEASE-MANIFEST.tsv dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rbtc-${{ needs.signing-preflight.outputs.release_ref }}
           path: dist/
@@ -513,8 +513,8 @@ jobs:
       contents: read
       attestations: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: rbtc-${{ needs.signing-preflight.outputs.release_ref }}
           path: dist
@@ -567,7 +567,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: rbtc-${{ needs.signing-preflight.outputs.release_ref }}
           path: dist
