@@ -120,8 +120,13 @@ pub(super) fn combine_psbt(params: &Params<'_>) -> RpcResult {
         .next()
         .ok_or(error(-8, "Parameter 'txs' cannot be empty"))??;
     for psbt in psbts {
+        let psbt = psbt?;
+        // The library leaves the signature hash type out.
+        for (input, other) in merged.inputs.iter_mut().zip(&psbt.inputs) {
+            input.sighash_type = input.sighash_type.or(other.sighash_type);
+        }
         merged
-            .combine(psbt?)
+            .combine(psbt)
             .map_err(|_| error(-8, "PSBTs not compatible (different transactions)"))?;
     }
     Ok(encoded(&merged))

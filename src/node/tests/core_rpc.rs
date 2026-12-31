@@ -681,6 +681,17 @@ fn psbt_methods_match_core() {
         let decoded = node.call("decodepsbt", &json!([combined.unwrap()]));
         assert_eq!(decoded, node.call("decodepsbt", &json!([case["result"]])));
     }
+    let mut typed: bitcoin::Psbt = rows("creator")[0]["result"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    typed.inputs[0].sighash_type = Some(bitcoin::EcdsaSighashType::Single.into());
+    let mut plain = typed.clone();
+    plain.inputs[0].sighash_type = None;
+    let pair = json!([[plain.to_string(), typed.to_string()]]);
+    let combined = node.call("combinepsbt", &pair);
+    assert_eq!(combined, Ok(json!(typed.to_string())));
     for case in rows("finalizer") {
         let finalized = node.call("finalizepsbt", &json!([case["finalize"], false]));
         assert_eq!(
